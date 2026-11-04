@@ -307,6 +307,9 @@ public partial class SpellEditorSelfTest : Node {
         await Settle();
         var table = panel.Table;
         var set = panel.Catalogs;
+        Check("a set opens as a tree, sentences too", table.TreeView);
+        panel.ShowAsTree(false);
+        await Settle();
 
         Check("columns: context first, as the set has contexts, then source, then one per language", table.Columns == 4
                                                                          && table.KindOf(0) == TranslationTable.ColumnKind.Context
@@ -446,6 +449,13 @@ public partial class SpellEditorSelfTest : Node {
 
         Check("a file formatted differently is not unsaved just by being opened", !panel.IsDirty && Language(set, "de").Catalog.Find("%welcome/welcome")?.StringAt(0) == "Willkommen");
         Check("keys laid out as paths open as a tree", table.TreeView);
+        panel.ShowAsTree(false);
+        panel.Open($"{Folder}/de.po");
+        Check("the view stays as picked when another set opens", !table.TreeView);
+        panel.ShowAsTree(true);
+        panel.Open($"{keys}/arena.pot");
+        await Settle();
+        set = panel.Catalogs;
         Check("the source comes first, where the tree indents", table.KindOf(0) == TranslationTable.ColumnKind.Source && table.ColumnOf(TranslationTable.ColumnKind.Context) < 0);
 
         var top = Children(table.GetRoot());

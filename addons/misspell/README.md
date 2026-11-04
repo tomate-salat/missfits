@@ -61,8 +61,8 @@ fuzzy, clear, make a text plural or singular, delete it.
 sentences (`%welcome/option/enter`), the table shows them as a tree: one row per folder, which folds
 and unfolds, with per language how many of the texts inside are translated (`2/3` — green when
 all are, amber while some are, red while none is). A text shows only the last part of its key; hover for the whole key, and
-edit the key cell to rename it — the field holds just that last part too, and the key stays in its folder. Sets whose sources mostly contain a `/` open as a tree; the
-*Tree* button switches. In each folder the folders come first, then the texts. Enter or a
+edit the key cell to rename it — the field holds just that last part too, and the key stays in its folder. The tree is the view to start with; the
+*Tree* button switches, and the view stays as picked when another catalog is opened. In each folder the folders come first, then the texts. Enter or a
 double-click folds a folder, folded folders stay folded, and *Text* starts a new key in the folder
 at hand.
 

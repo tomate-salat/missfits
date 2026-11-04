@@ -178,6 +178,7 @@ public partial class MisspellPanel : VBoxContainer {
         bar.AddChild(Gap());
 
         _treeToggle = Toggle("Tree", "Show keys like welcome/option/enter as folders", MethodName.OnTreeToggled, "Folder");
+        _treeToggle.SetPressedNoSignal(true);
         bar.AddChild(_treeToggle);
         _contextToggle = Toggle("Context", "Show the context column; without it, a context shows after its text", MethodName.OnContextToggled, "");
         bar.AddChild(_contextToggle);
@@ -445,7 +446,8 @@ public partial class MisspellPanel : VBoxContainer {
         var contexts = _set.Rows.Any(r => r.Context != null);
         _contextToggle.SetPressedNoSignal(contexts);
         Table.ShowContext = contexts;
-        ShowAsTree(LooksLikePaths(_set));
+        // The view stays as it was picked: a tree, unless switched off.
+        ShowAsTree(_treeToggle.ButtonPressed);
         Details.ShowRow(null, null);
         RefreshCatalogList();
         UpdateUi();
@@ -853,10 +855,6 @@ public partial class MisspellPanel : VBoxContainer {
         Table.ShowOnly = (TranslationTable.Filter) _filter.GetItemId((int) index);
         Table.Rebuild();
     }
-
-    /// <summary>Sources that are mostly keys laid out as paths are shown as a tree when opened; sentences rarely hold a slash.</summary>
-    static bool LooksLikePaths(CatalogSet set) =>
-        set.Rows.Count > 0 && set.Rows.Count(r => r.Id.Contains(TranslationTable.PathSeparator)) * 2 >= set.Rows.Count;
 
     public void ShowAsTree(bool on) {
         _treeToggle.SetPressedNoSignal(on);
