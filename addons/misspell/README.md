@@ -190,6 +190,12 @@ label.Text = TrN("You have {n} coin.", "You have {n} coins.", n).Replace("{n}", 
   files already there (`fr.po` beside `de.po`, `dialogue.fr.po` beside `dialogue.de.po`). It can add
   the file to *Project Settings → Localization → Translations* for you.
 - **Text** adds a text by hand to every file — for projects without a template.
+- **Rename** (the pencil next to *Reload*) gives the catalogs a new name: `shop.pot` becomes
+  `store.pot`, and the languages named after it go along (`shop.de.po` → `store.de.po`); ones named
+  only by their language (`de.po`) stay. The dialog lists every file it renames. It happens on disk
+  at once — unsaved edits stay unsaved, under the new names — and *Project Settings → Localization →
+  Translations* follows. A name another file already goes by is refused. Code that loads a `.po`
+  by its path is not changed.
 - **Save** writes every changed file, nothing else. Files are written as gettext writes them;
   comments, flags, references, obsolete texts and the order of everything are kept, so a diff shows
   only what you changed. The editor reloads the translations after saving, and running the game

@@ -33,6 +33,7 @@ public partial class SpellEditorSelfTest : Node {
             TemplateUpdatesTheLanguages();
             ProblemsAreFound();
             SavingWritesTheFiles();
+            await CatalogsAreRenamed();
             await TheTableShowsPluralsAsRows();
             await KeysLaidOutAsPathsShowAsATree();
             LiteralsAreRead();
@@ -228,6 +229,67 @@ public partial class SpellEditorSelfTest : Node {
 
         Write("pl.po", Polish.Replace("Masz {n} monet.", "Masz {n} monet!"));
         Check("a file changed on disk is noticed", set.ChangedOnDisk().Select(f => f.Path.GetFile()).SequenceEqual(["pl.po"]));
+    }
+
+    async System.Threading.Tasks.Task CatalogsAreRenamed() {
+        const string folder = $"{Folder}/rename";
+        DirAccess.MakeDirRecursiveAbsolute(folder);
+        using (var dir = DirAccess.Open(folder)) {
+            foreach (var file in dir.GetFiles()) dir.Remove(file);
+        }
+        Write("rename/shop.pot", Template);
+        Write("rename/shop.de.po", German);
+        Write("rename/fr.po", "msgid \"\"\nmsgstr \"Language: fr\\n\"\n");
+        Write("rename/stock.it.po", "msgid \"\"\nmsgstr \"Language: it\\n\"\n");
+
+        var panel = new MisspellPanel();
+        AddChild(panel);
+        panel.Details.Usages = new KeyUsages(NoCode);
+        await Settle();
+        panel.Open($"{folder}/shop.pot");
+        await Settle();
+        var set = panel.Catalogs;
+        var table = panel.Table;
+
+        Check("a set is called by its template", set.Name == "shop" && set.CanRename);
+        Check("a name it cannot have is refused, with why", set.RenamePlan(" ", out var empty) == null && empty != null
+                                                            && set.RenamePlan("de", out _) == null && set.RenamePlan("a/b", out _) == null);
+        Check("so is one other files go by", set.RenamePlan("stock", out var taken) == null && taken.Contains("stock.it.po"));
+        Check("its own name renames nothing", set.RenamePlan("shop.pot", out _)?.Count == 0);
+
+        // Unsaved: an edit, and a language not on disk yet.
+        set.AddLanguage("pl");
+        var de = table.ColumnOf(Language(set, "de"));
+        table.WriteCell(table.ItemOf(Row(set, "Buy")), de, "Erwerben");
+
+        var button = panel.GetNode("Toolbar").GetChildren().OfType<Button>().First(b => b.TooltipText.StartsWith("Rename"));
+        button.EmitSignal(BaseButton.SignalName.Pressed);
+        var dialog = panel.GetNode<ConfirmationDialog>("RenameDialog");
+        var name = (LineEdit) dialog.FindChild("NewName", true, false);
+        name.Text = "store";
+        name.EmitSignal(LineEdit.SignalName.TextChanged, "store");
+        var plan = ((Label) dialog.FindChild("Plan", true, false)).Text;
+        Check("the dialog starts with the name, and shows what goes where", dialog.Visible && !button.Disabled
+                                                                            && plan.Contains("shop.pot  →  store.pot") && plan.Contains("shop.de.po  →  store.de.po")
+                                                                            && plan.Contains("shop.pl.po  →  store.pl.po") && !plan.Contains("fr.po"));
+        dialog.Hide();
+
+        Check("renaming works", panel.Rename("store") == null);
+        Check("template and the languages named after it move on disk", FileAccess.FileExists($"{folder}/store.pot") && FileAccess.FileExists($"{folder}/store.de.po")
+                                                                        && !FileAccess.FileExists($"{folder}/shop.pot") && !FileAccess.FileExists($"{folder}/shop.de.po"));
+        Check("a language named only by its locale stays, and stays in the set", FileAccess.FileExists($"{folder}/fr.po") && set.Files.Any(f => f.Path == $"{folder}/fr.po"));
+        Check("an unsaved file only gets its new path", !FileAccess.FileExists($"{folder}/store.pl.po") && set.Files.Any(f => f.Path == $"{folder}/store.pl.po"));
+        Check("the edits are still unsaved", Language(set, "de").Dirty && set.Name == "store" && set.Title == $"{folder}/store.pot");
+        Check("the files still go together", CatalogSet.GroupOf($"{folder}/fr.po", [$"{folder}/fr.po", $"{folder}/stock.it.po", $"{folder}/store.de.po", $"{folder}/store.pot"]).Paths.Count == 3);
+
+        panel.ForgetSetAsAReloadWould();
+        set = panel.Catalogs;
+        Check("an assembly reload finds the set and its unsaved edits under the new names", set != null && set.Name == "store"
+                                                                                          && set.EntryOf(Row(set, "Buy"), Language(set, "de"))?.StringAt(0) == "Erwerben"
+                                                                                          && set.Files.Any(f => f.Path == $"{folder}/store.pl.po"));
+        panel.SaveAll();
+        Check("saving writes them there", CatalogSet.ReadText($"{folder}/store.de.po").Contains("Erwerben") && FileAccess.FileExists($"{folder}/store.pl.po"));
+        panel.QueueFree();
     }
 
     // ---- the table ---------------------------------------------------------------------------

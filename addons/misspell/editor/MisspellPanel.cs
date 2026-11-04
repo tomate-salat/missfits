@@ -46,6 +46,7 @@ public partial class MisspellPanel : VBoxContainer {
     OptionButton _catalogs;
     Button _save;
     Button _reload;
+    Button _rename;
     Button _merge;
     Button _addLanguage;
     Button _addMessage;
@@ -69,6 +70,9 @@ public partial class MisspellPanel : VBoxContainer {
     LineEdit _newContext;
     LineEdit _newSource;
     LineEdit _newPlural;
+    ConfirmationDialog _renameDialog;
+    LineEdit _newName;
+    Label _renamePlan;
     FileDialog _openDialog;
     Control _empty;
     Control _split;
@@ -109,6 +113,7 @@ public partial class MisspellPanel : VBoxContainer {
         _languageDialog.Connect(LanguageDialog.SignalName.Chosen, new Callable(this, MethodName.OnLanguageChosen));
         AddChild(_languageDialog);
         AddChild(BuildMessageDialog());
+        AddChild(BuildRenameDialog());
         AddChild(BuildCodeDialog());
 
         _openDialog = new FileDialog {
@@ -139,6 +144,8 @@ public partial class MisspellPanel : VBoxContainer {
         bar.AddChild(Tool("", "Open a .po or .pot file, and the files that go with it", MethodName.ShowOpenDialog, "Load"));
         _reload = Tool("", "Read the files from disk again, dropping unsaved changes", MethodName.ReloadPressed, "Reload");
         bar.AddChild(_reload);
+        _rename = Tool("", "Rename the template, and the languages named after it", MethodName.RenamePressed, "Rename");
+        bar.AddChild(_rename);
         _save = Tool("Save", "Write every changed file (Ctrl+S)", MethodName.SavePressed, "Save");
         bar.AddChild(_save);
         bar.AddChild(Gap());
@@ -220,6 +227,21 @@ public partial class MisspellPanel : VBoxContainer {
         open.Connect(BaseButton.SignalName.Pressed, new Callable(this, MethodName.ShowOpenDialog));
         box.AddChild(open);
         return center;
+    }
+
+    /// <summary>Asks for the new name, and shows which files it renames.</summary>
+    Window BuildRenameDialog() {
+        _renameDialog = new ConfirmationDialog { Name = "RenameDialog", Title = "Rename catalogs", OkButtonText = "Rename", MinSize = new Vector2I(420, 0) };
+        var box = new VBoxContainer();
+        _renameDialog.AddChild(box);
+        _newName = new LineEdit { Name = "NewName", SizeFlagsHorizontal = SizeFlags.ExpandFill, PlaceholderText = "The name of the template, without .pot" };
+        _newName.Connect(LineEdit.SignalName.TextChanged, new Callable(this, MethodName.OnNewNameChanged));
+        box.AddChild(_newName);
+        _renamePlan = new Label { Name = "Plan", AutowrapMode = TextServer.AutowrapMode.WordSmart, Modulate = new Color(1, 1, 1, 0.7f) };
+        box.AddChild(_renamePlan);
+        _renameDialog.RegisterTextEnter(_newName);
+        _renameDialog.Connect(AcceptDialog.SignalName.Confirmed, new Callable(this, MethodName.OnRenameConfirmed));
+        return _renameDialog;
     }
 
     Window BuildMessageDialog() {
@@ -505,6 +527,70 @@ public partial class MisspellPanel : VBoxContainer {
     }
 
     void ShowOpenDialog() => _openDialog.PopupCentered(new Vector2I(800, 500));
+
+    // ---- renaming ----------------------------------------------------------------------------
+
+    void RenamePressed() {
+        if (Catalogs == null || !_set.CanRename) return;
+        _newName.Text = _set.Name;
+        OnNewNameChanged(_newName.Text);
+        _renameDialog.PopupCentered();
+        _newName.GrabFocus();
+        _newName.SelectAll();
+    }
+
+    void OnNewNameChanged(string name) {
+        if (_set == null) return;
+        var plan = _set.RenamePlan(name, out var error);
+        _renameDialog.GetOkButton().Disabled = plan == null || plan.Count == 0;
+        if (plan == null) _renamePlan.Text = error ?? "";
+        else if (plan.Count == 0) _renamePlan.Text = "That is the name it has.";
+        else _renamePlan.Text = string.Join("\n", plan.Select(m => $"{m.File.Path.GetFile()}  →  {m.Path.GetFile()}"));
+    }
+
+    void OnRenameConfirmed() => Rename(_newName.Text);
+
+    /// <summary>
+    /// Renames the open catalogs on disk, and keeps up with it what refers to them by path: the
+    /// project's translations, a translation already loaded, and what survives an assembly reload.
+    /// </summary>
+    public string Rename(string name) {
+        if (Catalogs == null) return "Nothing is open.";
+        var moved = new List<(string From, string To)>();
+        var error = _set.Rename(name, moved);
+        if (error != null) {
+            SetStatus(error, warning: true);
+            return error;
+        }
+        if (moved.Count == 0) return null;
+
+        string Moved(string path) => moved.FirstOrDefault(m => m.From == path).To ?? path;
+        _openPath = Moved(_openPath);
+        _unsaved = new Godot.Collections.Dictionary<string, string>(_unsaved.ToDictionary(p => Moved(p.Key), p => p.Value));
+        _register = new Godot.Collections.Array<string>(_register.Select(Moved));
+
+        const string setting = "internationalization/locale/translations";
+        if (ProjectSettings.HasSetting(setting)) {
+            var current = ProjectSettings.GetSetting(setting).AsStringArray();
+            var updated = current.Select(Moved).ToArray();
+            if (!updated.SequenceEqual(current)) {
+                ProjectSettings.SetSetting(setting, updated);
+                ProjectSettings.Save();
+            }
+        }
+        // The Translation loaded from the old path is the one the project uses until the editor restarts: it moves along.
+        foreach (var (from, to) in moved) {
+            if (ResourceLoader.HasCached(from)) ResourceLoader.Load(from).TakeOverPath(to);
+        }
+        if (Engine.IsEditorHint()) EditorInterface.Singleton.GetResourceFilesystem().Scan();
+
+        RefreshCatalogList();
+        Table.UpdateTitles();
+        UpdateUi();
+        SetStatus($"Renamed {string.Join(", ", moved.Select(m => $"{m.From.GetFile()} → {m.To.GetFile()}"))}");
+        EmitSignal(SignalName.CatalogOpened, _openPath);
+        return null;
+    }
 
     /// <summary>Fills the toolbar's list with every set of catalogs in the project.</summary>
     public void RefreshCatalogList() {
@@ -798,6 +884,7 @@ public partial class MisspellPanel : VBoxContainer {
         var dirty = IsDirty;
         _save.Disabled = !dirty;
         _reload.Disabled = !open;
+        _rename.Disabled = !open || !_set.CanRename;
         // Updating from a template only means something with one; without, the button is not shown at all.
         _merge.Visible = open && _set.Template != null;
         _merge.Disabled = !open || !_set.Languages.Any();

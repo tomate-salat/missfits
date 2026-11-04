@@ -560,6 +560,84 @@ public sealed class CatalogSet {
         return new MergeResult(added, obsoleted, revived, updated);
     }
 
+    // ---- renaming ----------------------------------------------------------------------------
+
+    /// <summary>What the files are called together: the template's name, else the domain.</summary>
+    public string Name => Template != null ? Template.Path.GetFile().GetBaseName() : Domain;
+
+    /// <summary>Languages named only by their locale (<c>de.po</c>) have no name to change; without a template, neither has the set.</summary>
+    public bool CanRename => Name.Length > 0;
+
+    /// <summary>
+    /// Where the files go when the set is called <paramref name="name"/>: the template to
+    /// <c>name.pot</c>, the languages named after it to <c>name.&lt;locale&gt;.po</c>. Languages named
+    /// only by their locale stay as they are. Null when the name will not do, with why.
+    /// </summary>
+    public List<(CatalogFile File, string Path)> RenamePlan(string name, out string error) {
+        error = null;
+        name = CleanName(name);
+        var old = Name;
+        if (name.Length == 0) error = "The catalogs need a name.";
+        else if (!name.IsValidFileName() || name.Contains('/')) error = $"\"{name}\" cannot be a file name.";
+        else if (CatalogFile.LooksLikeLocale(name)) error = $"\"{name}\" would be read as a language.";
+        if (error != null) return null;
+
+        var plan = new List<(CatalogFile, string)>();
+        foreach (var file in Files) {
+            var (domain, locale) = CatalogFile.NameParts(file.Path);
+            if (domain != old || domain.Length == 0) continue;
+            var to = Folder.PathJoin(file.IsTemplate ? $"{name}.pot" : locale != null ? $"{name}.{locale}.po" : $"{name}.po");
+            if (to != file.Path) plan.Add((file, to));
+        }
+
+        // Another file of that name, or files of that domain beside these, would end up in this set.
+        var others = ListCatalogFiles(Folder).Where(p => Files.All(f => f.Path != p)).ToList();
+        if (others.FirstOrDefault(p => plan.Any(m => m.Item2.Equals(p, StringComparison.OrdinalIgnoreCase))) is { } taken) {
+            error = $"{taken.GetFile()} is already there.";
+        } else if (others.FirstOrDefault(p => CatalogFile.NameParts(p).Domain == name) is { } beside) {
+            error = $"{beside.GetFile()} already goes by that name.";
+        }
+        return error == null ? plan : null;
+    }
+
+    /// <summary>A name as typed: without spaces around it, or the <c>.pot</c> one may add.</summary>
+    static string CleanName(string name) {
+        name = (name ?? "").Trim();
+        return name.EndsWith(".pot", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+    }
+
+    /// <summary>
+    /// Renames the files on disk, as <see cref="RenamePlan"/> says; files not saved yet only get
+    /// their new path. Not an undo step: it changes no text. Returns why not, or null; on an error
+    /// the files already moved are moved back.
+    /// </summary>
+    public string Rename(string name, List<(string From, string To)> moved) {
+        var plan = RenamePlan(name, out var error);
+        if (plan == null) return error;
+
+        var done = new List<(CatalogFile File, string From)>();
+        foreach (var (file, to) in plan) {
+            var from = file.Path;
+            if (file.SavedText != null && FileAccess.FileExists(from)) {
+                var result = DirAccess.RenameAbsolute(from, to);
+                if (result != Error.Ok) {
+                    foreach (var (back, path) in Enumerable.Reverse(done)) {
+                        if (back.SavedText != null) DirAccess.RenameAbsolute(back.Path, path);
+                        back.Path = path;
+                    }
+                    return $"Cannot rename {from.GetFile()}: {result}.";
+                }
+            }
+            file.Path = to;
+            done.Add((file, from));
+        }
+
+        Domain = CleanName(name);
+        SortFiles();
+        moved.AddRange(done.Select(d => (d.From, d.File.Path)));
+        return null;
+    }
+
     // ---- saving ------------------------------------------------------------------------------
 
     /// <summary>Writes every file with changes; returns the paths written.</summary>
