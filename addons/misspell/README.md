@@ -63,8 +63,9 @@ and unfolds, with per language how many of the texts inside are translated (`2/3
 all are, amber while some are, red while none is). A text shows only the last part of its key; hover for the whole key, and
 edit the key cell to rename it — the field holds just that last part too, and the key stays in its folder. The tree is the view to start with; the
 *Tree* button switches, and the view stays as picked when another catalog is opened. In each folder the folders come first, then the texts. Enter or a
-double-click folds a folder, folded folders stay folded, and *Text* starts a new key in the folder
-at hand.
+double-click folds and unfolds a folder. A catalog opens with every folder folded; what you unfold
+stays so (*Reload* keeps it too), and while a search or filter is on every folder is unfolded, so
+nothing found hides. *Text* starts a new key in the folder at hand.
 
 **New folders:** *Folder* in the toolbar, right-click → *New folder inside* / *New folder here*, or right-click below the rows for one at the top (a click there lets go of the selection, so *Folder* and *Text* then work at the top as well).
 Its name opens for typing. A PO file only knows keys, so a folder without a text in it cannot be

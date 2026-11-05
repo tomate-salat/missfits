@@ -71,10 +71,13 @@ public partial class TranslationTable : Tree {
     readonly Dictionary<string, List<CatalogRow>> _groupRows = [];
 
     // Godot arrays, not HashSets: what is not a Godot type is lost when pressing play reloads the
-    // assembly, and every folder would open again.
+    // assembly, and every folder would fold again.
 
-    /// <summary>Folders the user folded, by path; they stay folded when the table is rebuilt.</summary>
-    Godot.Collections.Array<string> _collapsed = [];
+    /// <summary>
+    /// Folders the user unfolded, by path. A folder starts folded, and stays as the user left it when
+    /// the table is rebuilt; while a search or filter is on, all are unfolded, so nothing found hides.
+    /// </summary>
+    Godot.Collections.Array<string> _expanded = [];
 
     /// <summary>
     /// Folders made in the tree that hold no text yet. A PO file only knows keys, so they cannot be
@@ -273,7 +276,8 @@ public partial class TranslationTable : Tree {
             }
             Ensure(folders.Length > 0 ? folders[^1] : "").Rows.Add(row);
         }
-        if ((Search?.Trim() ?? "").Length == 0 && ShowOnly == Filter.All) {
+        var filtered = (Search?.Trim() ?? "").Length > 0 || ShowOnly != Filter.All;
+        if (!filtered) {
             foreach (var path in _emptyFolders.OrderBy(p => p, StringComparer.Ordinal)) Ensure(path);
         }
 
@@ -288,7 +292,7 @@ public partial class TranslationTable : Tree {
                 var group = CreateItem(parent);
                 group.SetMetadata(0, GroupMark + path);
                 group.SetMeta(FormMeta, 0);
-                group.Collapsed = _collapsed.Contains(path);
+                group.Collapsed = !filtered && !_expanded.Contains(path);
                 _groups[path] = group;
                 Add(group, nodes[path]);
             }
@@ -423,8 +427,8 @@ public partial class TranslationTable : Tree {
 
     void OnItemCollapsed(TreeItem item) {
         if (GroupPathOf(item) is not { } path) return;
-        if (item.Collapsed) Include(_collapsed, path);
-        else _collapsed.Remove(path);
+        if (!item.Collapsed) Include(_expanded, path);
+        else _expanded.Remove(path);
 
         // While something is dragged, Godot unfolds a folder the pointer rests on, so it can be
         // dropped into. One it cannot go into — itself, the folder it is in — folds back.
@@ -432,6 +436,9 @@ public partial class TranslationTable : Tree {
             CallDeferred(MethodName.FoldAgain, path);
         }
     }
+
+    /// <summary>Folds every folder, as when a catalog is opened.</summary>
+    public void FoldAll() => _expanded.Clear();
 
     void FoldAgain(string path) {
         if (GroupItem(path) is { } item) item.Collapsed = true;
@@ -952,9 +959,9 @@ public partial class TranslationTable : Tree {
         RepathEmptyFolders(folder, path);
 
         // Folded folders stay folded under their new name, the ones inside too.
-        foreach (var old in _collapsed.Where(p => p == folder || p.StartsWith(folder + PathSeparator, StringComparison.Ordinal)).ToList()) {
-            _collapsed.Remove(old);
-            Include(_collapsed, path + old[folder.Length..]);
+        foreach (var old in _expanded.Where(p => p == folder || p.StartsWith(folder + PathSeparator, StringComparison.Ordinal)).ToList()) {
+            _expanded.Remove(old);
+            Include(_expanded, path + old[folder.Length..]);
         }
         Rebuild();
         SelectItem(GroupItem(path), column >= 0 ? column : ColumnOf(ColumnKind.Source));
@@ -1030,7 +1037,7 @@ public partial class TranslationTable : Tree {
 
         if (rows.Count > 0) Catalogs.DeleteRows($"Delete folder {folder}{PathSeparator}", rows);
         RepathEmptyFolders(folder, null);
-        RemoveWhere(_collapsed, p => p == folder || p.StartsWith(folder + PathSeparator, StringComparison.Ordinal));
+        RemoveWhere(_expanded, p => p == folder || p.StartsWith(folder + PathSeparator, StringComparison.Ordinal));
         Rebuild();
         // The folder it was in, if that is still there.
         if (parent.Length > 0) SelectItem(GroupItem(parent), column);

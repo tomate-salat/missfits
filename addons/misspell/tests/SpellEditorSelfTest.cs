@@ -587,6 +587,8 @@ public partial class SpellEditorSelfTest : Node {
 
         var top = Children(table.GetRoot());
         Check("folders and loose keys at the top, in the order of the file", top.Select(i => i.GetText(0)).SequenceEqual(["%welcome", "%quest missing", "plain"]));
+        Check("a catalog opens with every folder folded", table.GroupItem("%welcome").Collapsed && table.GroupItem("%welcome/option").Collapsed
+                                                          && table.GroupItem("%quest missing").Collapsed);
         var welcome = table.GroupItem("%welcome");
         Check("a folder holds the folders below it first, then its texts", Children(welcome).Select(i => i.GetText(0)).SequenceEqual(["option", "welcome"])
                                                                    && Children(table.GroupItem("%welcome/option")).Select(i => i.GetText(0)).SequenceEqual(["enter", "good bye"]));
@@ -607,7 +609,9 @@ public partial class SpellEditorSelfTest : Node {
         table._GuiInput(new InputEventKey { Pressed = true, Keycode = Key.X, Unicode = 'x' });
         Check("typing on a folder opens no editor", !table.IsEditing);
         table._GuiInput(new InputEventKey { Pressed = true, Keycode = Key.Enter });
-        Check("Enter folds a folder", table.GroupItem("%quest missing").Collapsed);
+        var unfolded = !table.GroupItem("%quest missing").Collapsed;
+        table._GuiInput(new InputEventKey { Pressed = true, Keycode = Key.Enter });
+        Check("Enter unfolds a folder, and folds it again", unfolded && table.GroupItem("%quest missing").Collapsed);
 
         table.GroupItem("%welcome").Collapsed = true;
         table.Rebuild();
@@ -619,9 +623,16 @@ public partial class SpellEditorSelfTest : Node {
         Check("folding the folder of the selected text, it stays folded through a rebuild", table.GroupItem("%welcome").Collapsed
                                                                                               && table.GetSelected() == table.GroupItem("%welcome"));
         // An assembly reload keeps what Godot knows as properties of the node, and only that: the
-        // folded folders have to be one, or pressing play opens them all again.
-        Check("folded folders outlast an assembly reload", table.Get("_collapsed").AsStringArray().Contains("%welcome")
-                                                           && table.Get("_emptyFolders").VariantType == Variant.Type.Array);
+        // unfolded folders have to be one, or pressing play folds them all again.
+        Check("unfolded folders outlast an assembly reload", table.Get("_expanded").AsStringArray().Contains("%welcome/option")
+                                                             && !table.Get("_expanded").AsStringArray().Contains("%welcome")
+                                                             && table.Get("_emptyFolders").VariantType == Variant.Type.Array);
+        table.Search = "Willkommen";
+        table.Rebuild();
+        Check("while searching, every folder is unfolded, so nothing found hides", !table.GroupItem("%welcome").Collapsed);
+        table.Search = "";
+        table.Rebuild();
+        Check("after it, the folders are as they were", table.GroupItem("%welcome").Collapsed && table.GroupItem("%quest missing").Collapsed);
         table.GroupItem("%welcome").Collapsed = false;
 
         table.Search = "tschüss";

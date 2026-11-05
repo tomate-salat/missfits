@@ -462,6 +462,8 @@ public partial class MisspellPanel : VBoxContainer {
         if (_set != null && _set.Files.Any(f => f.Path == path)) return;
         if (_set != null && _set.Files.Any(f => f.Dirty)) SaveAll();
 
+        // Another catalog starts with every folder folded; reading the same one again keeps them as they were.
+        if (!_reloading) Table.FoldAll();
         _openPath = path;
         _unsaved.Clear();
         _register.Clear();
@@ -810,8 +812,15 @@ public partial class MisspellPanel : VBoxContainer {
         var path = _openPath;
         _set = null;
         _openPath = "";
-        Open(path);
+        _reloading = true;
+        try {
+            Open(path);
+        } finally {
+            _reloading = false;
+        }
     }
+
+    bool _reloading;
 
     // ---- editing -----------------------------------------------------------------------------
 
