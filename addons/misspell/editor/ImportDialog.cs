@@ -35,10 +35,18 @@ public partial class ImportDialog : ConfirmationDialog {
     public bool SourceIsCsv => SourcePath.EndsWith(".csv", System.StringComparison.OrdinalIgnoreCase);
     public List<string> Problems { get; } = [];
 
-    /// <summary>Move, not copy: the texts are taken out of the source. A CSV is only ever read.</summary>
+    /// <summary>
+    /// Move, not copy: the texts are taken out of the source. A CSV is only ever read.
+    /// <para>
+    /// An assembly reload saves and restores this like a field, in an order of its own: the check
+    /// box may not be back yet. A throw there would leave every field after it empty.
+    /// </para>
+    /// </summary>
     public bool Move {
-        get => _move.ButtonPressed && !SourceIsCsv;
-        set => _move.ButtonPressed = value;
+        get => _move?.ButtonPressed == true && !SourceIsCsv;
+        set {
+            if (_move != null) _move.ButtonPressed = value;
+        }
     }
 
     public override void _Ready() {

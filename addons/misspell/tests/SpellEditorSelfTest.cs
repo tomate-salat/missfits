@@ -22,6 +22,7 @@ public partial class SpellEditorSelfTest : Node {
 
     public override async void _Ready() {
         try {
+            NodesOutlastAnAssemblyReload();
             NamesAndGroups();
             WriteFiles();
             var set = CatalogSet.Open($"{Folder}/de.po");
@@ -53,6 +54,37 @@ public partial class SpellEditorSelfTest : Node {
     }
 
     // ---- files -------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Pressing play or building reloads the assembly: Godot makes every node anew, without
+    /// <c>_Ready</c>, and puts back what it saved of it — each field and each property with a getter
+    /// and a setter of a type it knows — in an order of its own. One that throws there leaves the
+    /// rest of the node empty. So each must work on a node that is new and empty.
+    /// </summary>
+    void NodesOutlastAnAssemblyReload() {
+        const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+                                                   | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        static bool Saved(System.Type type) => type.IsPrimitive || type.IsEnum || type == typeof(string)
+                                               || typeof(GodotObject).IsAssignableFrom(type) || type.Namespace?.StartsWith("Godot") == true;
+        var nodes = typeof(MisspellPanel).Assembly.GetTypes()
+            .Where(t => t.Namespace == "Misspell.Editor" && typeof(Node).IsAssignableFrom(t) && !t.IsAbstract
+                        && !typeof(EditorPlugin).IsAssignableFrom(t) && t.GetConstructor(System.Type.EmptyTypes) != null)
+            .ToList();
+        var broken = new List<string>();
+        foreach (var type in nodes) {
+            var node = (Node) System.Activator.CreateInstance(type);
+            foreach (var property in type.GetProperties(all).Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0 && Saved(p.PropertyType))) {
+                try {
+                    property.SetValue(node, property.GetValue(node));
+                } catch (System.Reflection.TargetInvocationException e) {
+                    broken.Add($"{type.Name}.{property.Name}: {e.InnerException?.GetType().Name}");
+                }
+            }
+            node.Free();
+        }
+        Check($"the properties of every node work before _Ready, as after an assembly reload{(broken.Count > 0 ? $" — not: {string.Join(", ", broken)}" : "")}",
+              nodes.Count >= 5 && broken.Count == 0);
+    }
 
     void NamesAndGroups() {
         Check("a template names its domain", CatalogFile.NameParts("res://l/messages.pot") == ("messages", null));
