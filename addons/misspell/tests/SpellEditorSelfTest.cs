@@ -596,6 +596,15 @@ public partial class SpellEditorSelfTest : Node {
         Check("folded folders stay folded when the table is rebuilt", table.GroupItem("%welcome").Collapsed && table.GroupItem("%quest missing").Collapsed);
         table.SelectCell(Row(set, "%welcome/option/enter"), 0, de);
         Check("selecting a text inside unfolds the folders it is in", !table.GroupItem("%welcome").Collapsed && !table.GroupItem("%welcome/option").Collapsed);
+        table.GroupItem("%welcome").Collapsed = true;
+        table.Rebuild();
+        Check("folding the folder of the selected text, it stays folded through a rebuild", table.GroupItem("%welcome").Collapsed
+                                                                                              && table.GetSelected() == table.GroupItem("%welcome"));
+        // An assembly reload keeps what Godot knows as properties of the node, and only that: the
+        // folded folders have to be one, or pressing play opens them all again.
+        Check("folded folders outlast an assembly reload", table.Get("_collapsed").AsStringArray().Contains("%welcome")
+                                                           && table.Get("_emptyFolders").VariantType == Variant.Type.Array);
+        table.GroupItem("%welcome").Collapsed = false;
 
         table.Search = "tschüss";
         table.Rebuild();

@@ -70,14 +70,26 @@ public partial class TranslationTable : Tree {
     readonly Dictionary<string, TreeItem> _groups = [];
     readonly Dictionary<string, List<CatalogRow>> _groupRows = [];
 
+    // Godot arrays, not HashSets: what is not a Godot type is lost when pressing play reloads the
+    // assembly, and every folder would open again.
+
     /// <summary>Folders the user folded, by path; they stay folded when the table is rebuilt.</summary>
-    readonly HashSet<string> _collapsed = [];
+    Godot.Collections.Array<string> _collapsed = [];
 
     /// <summary>
     /// Folders made in the tree that hold no text yet. A PO file only knows keys, so they cannot be
     /// saved: they last until a text is put in them or the editor is closed, and look greyed out.
     /// </summary>
-    readonly HashSet<string> _emptyFolders = [];
+    Godot.Collections.Array<string> _emptyFolders = [];
+
+    static void Include(Godot.Collections.Array<string> paths, string path) {
+        if (!paths.Contains(path)) paths.Add(path);
+    }
+
+    static void RemoveWhere(Godot.Collections.Array<string> paths, Func<string, bool> match) {
+        foreach (var path in paths.Where(match).ToList()) paths.Remove(path);
+    }
+
     int _sortColumn = -1;
     bool _sortDescending;
 
@@ -253,7 +265,7 @@ public partial class TranslationTable : Tree {
         }
 
         // A made folder that has texts now is a folder like any other.
-        _emptyFolders.RemoveWhere(path => Catalogs.Rows.Any(r => r.Id.StartsWith(path + PathSeparator, StringComparison.Ordinal)));
+        RemoveWhere(_emptyFolders, path => Catalogs.Rows.Any(r => r.Id.StartsWith(path + PathSeparator, StringComparison.Ordinal)));
 
         foreach (var row in rows) {
             var folders = FoldersOf(row.Id);
@@ -365,7 +377,7 @@ public partial class TranslationTable : Tree {
         var path = PathFor("new folder");
         for (var i = 2; FolderExists(path); i++) path = PathFor($"new folder {i}");
 
-        _emptyFolders.Add(path);
+        Include(_emptyFolders, path);
         Rebuild();
         SelectItem(GroupItem(path), ColumnOf(ColumnKind.Source));
         BeginEdit();
@@ -376,7 +388,7 @@ public partial class TranslationTable : Tree {
     void RepathEmptyFolders(string folder, string path) {
         foreach (var old in _emptyFolders.Where(p => p == folder || p.StartsWith(folder + PathSeparator, StringComparison.Ordinal)).ToList()) {
             _emptyFolders.Remove(old);
-            if (path != null) _emptyFolders.Add(path + old[folder.Length..]);
+            if (path != null) Include(_emptyFolders, path + old[folder.Length..]);
         }
     }
 
@@ -413,7 +425,7 @@ public partial class TranslationTable : Tree {
 
     void OnItemCollapsed(TreeItem item) {
         if (GroupPathOf(item) is not { } path) return;
-        if (item.Collapsed) _collapsed.Add(path);
+        if (item.Collapsed) Include(_collapsed, path);
         else _collapsed.Remove(path);
     }
 
@@ -919,7 +931,7 @@ public partial class TranslationTable : Tree {
         // Folded folders stay folded under their new name, the ones inside too.
         foreach (var old in _collapsed.Where(p => p == folder || p.StartsWith(folder + PathSeparator, StringComparison.Ordinal)).ToList()) {
             _collapsed.Remove(old);
-            _collapsed.Add(path + old[folder.Length..]);
+            Include(_collapsed, path + old[folder.Length..]);
         }
         Rebuild();
         SelectItem(GroupItem(path), column >= 0 ? column : ColumnOf(ColumnKind.Source));
@@ -995,7 +1007,7 @@ public partial class TranslationTable : Tree {
 
         if (rows.Count > 0) Catalogs.DeleteRows($"Delete folder {folder}{PathSeparator}", rows);
         RepathEmptyFolders(folder, null);
-        _collapsed.RemoveWhere(p => p == folder || p.StartsWith(folder + PathSeparator, StringComparison.Ordinal));
+        RemoveWhere(_collapsed, p => p == folder || p.StartsWith(folder + PathSeparator, StringComparison.Ordinal));
         Rebuild();
         // The folder it was in, if that is still there.
         if (parent.Length > 0) SelectItem(GroupItem(parent), column);
