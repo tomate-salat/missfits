@@ -205,6 +205,8 @@ label.Text = TrN("You have {n} coin.", "You have {n} coins.", n).Replace("{n}", 
     a text is never in neither. It cannot be undone.
 - **New catalog** (the page next to the folder) makes an empty template and opens it. To **split** a
   catalog: make a new one, *Import* from the old one with *Move*, and tick what goes.
+- **Reload** (the arrows next to the open button) reads the files from disk again. With unsaved
+  changes — an import too — it asks first, naming the files: they would be gone for good.
 - **Rename** (the pencil next to *Reload*) gives the catalogs a new name: `shop.pot` becomes
   `store.pot`, and the languages named after it go along (`shop.de.po` → `store.de.po`); ones named
   only by their language (`de.po`) stay. The dialog lists every file it renames. It happens on disk

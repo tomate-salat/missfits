@@ -359,6 +359,16 @@ public partial class SpellEditorSelfTest : Node {
                                                       && set.EntryOf(Row(set, "%hud/title"), de)?.StringAt(0) == "Titel" && set.EntryOf(Row(set, "Other"), de)?.StringAt(0) == "Anderes"
                                                       && set.EntryOf(Row(set, "%hud/title"), en)?.StringAt(0) == "Title" && set.EntryOf(Row(set, "Other"), en)?.StringAt(0) == "");
         Check("unsaved, as any edit", de.Dirty && en.Dirty && !FileAccess.FileExists($"{folder}/game.en.po"));
+
+        // Reload asks before it drops unsaved changes; it used to drop an import at once.
+        var reload = panel.GetNode("Toolbar").GetChildren().OfType<Button>().First(b => b.TooltipText.StartsWith("Read the files"));
+        var reloadDialog = panel.GetNode<ConfirmationDialog>("ReloadDialog");
+        reload.EmitSignal(BaseButton.SignalName.Pressed);
+        Check("Reload with unsaved changes asks first, naming the files", reloadDialog.Visible && reloadDialog.DialogText.Contains("game.en.po")
+                                                                          && panel.Catalogs == set && set.Template.Find("%hud/help") != null);
+        reloadDialog.Hide();
+        reloadDialog.EmitSignal(AcceptDialog.SignalName.Canceled);
+        Check("cancelled, everything stays", panel.Catalogs == set && panel.IsDirty);
         panel.Undo();
         Check("one undo takes it all back, the new language too", set.Template.Find("%hud/help") == null && set.Languages.All(f => f.Locale != "en")
                                                                   && set.EntryOf(Row(set, "%hud/title"), Language(set, "de"))?.StringAt(0) == "");

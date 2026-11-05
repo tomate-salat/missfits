@@ -76,6 +76,7 @@ public partial class MisspellPanel : VBoxContainer {
     Label _renamePlan;
     FileDialog _openDialog;
     FileDialog _newCatalogDialog;
+    ConfirmationDialog _reloadDialog;
     public ImportDialog ImportDialog { get; private set; }
     Control _empty;
     Control _split;
@@ -137,6 +138,10 @@ public partial class MisspellPanel : VBoxContainer {
         };
         _newCatalogDialog.Connect(FileDialog.SignalName.FileSelected, new Callable(this, MethodName.NewCatalog));
         AddChild(_newCatalogDialog);
+
+        _reloadDialog = new ConfirmationDialog { Name = "ReloadDialog", Title = "Drop unsaved changes?", OkButtonText = "Drop and reload" };
+        _reloadDialog.Connect(AcceptDialog.SignalName.Confirmed, new Callable(this, MethodName.Reload));
+        AddChild(_reloadDialog);
 
         ImportDialog = new ImportDialog { Name = "ImportDialog" };
         ImportDialog.Connect(ImportDialog.SignalName.Chosen, new Callable(this, MethodName.OnImportChosen));
@@ -544,7 +549,7 @@ public partial class MisspellPanel : VBoxContainer {
             SetStatus($"Changed on disk: {string.Join(", ", changed.Select(f => f.Path.GetFile()))}. Save to keep yours, or Reload to take theirs.", warning: true);
             return;
         }
-        ReloadPressed();
+        Reload();
         SetStatus($"Read again after changes on disk: {string.Join(", ", changed.Select(f => f.Path.GetFile()))}");
     }
 
@@ -788,7 +793,19 @@ public partial class MisspellPanel : VBoxContainer {
         if (Engine.IsEditorHint()) EditorInterface.Singleton.GetEditedSceneRoot()?.PropagateNotification((int) NotificationTranslationChanged);
     }
 
+    /// <summary>With unsaved changes, asks first: they would be gone, and no undo brings them back.</summary>
     void ReloadPressed() {
+        if (string.IsNullOrEmpty(_openPath)) return;
+        if (!IsDirty) {
+            Reload();
+            return;
+        }
+        var paths = UnsavedPaths();
+        _reloadDialog.DialogText = $"Read the files from disk again, and drop the unsaved changes in {string.Join(", ", paths.Select(p => p.GetFile()))}?\nThey cannot be undone.";
+        _reloadDialog.PopupCentered();
+    }
+
+    void Reload() {
         if (string.IsNullOrEmpty(_openPath)) return;
         var path = _openPath;
         _set = null;
