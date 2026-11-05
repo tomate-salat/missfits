@@ -573,6 +573,7 @@ public partial class SpellEditorSelfTest : Node {
 
         Check("a file formatted differently is not unsaved just by being opened", !panel.IsDirty && Language(set, "de").Catalog.Find("%welcome/welcome")?.StringAt(0) == "Willkommen");
         Check("keys laid out as paths open as a tree", table.TreeView);
+        await FoldsStayPut(table);
         panel.ShowAsTree(false);
         panel.Open($"{Folder}/de.po");
         Check("the view stays as picked when another set opens", !table.TreeView);
@@ -1127,6 +1128,61 @@ public partial class SpellEditorSelfTest : Node {
     static CatalogFile Language(CatalogSet set, string locale) => set.Languages.First(f => f.Locale == locale);
 
     static CatalogRow Row(CatalogSet set, string id) => set.Rows.FirstOrDefault(r => r.Id == id);
+
+    /// <summary>
+    /// Folding by mouse, with real input: Godot unfolds a folded item the pointer rests on while it
+    /// thinks something may be dropped, which made a folder open again right after the click.
+    /// </summary>
+    async System.Threading.Tasks.Task FoldsStayPut(TranslationTable table) {
+        var folder = table.GroupItem("%welcome");
+        var rect = table.GetItemAreaRect(folder, 0);
+        var y = rect.Position.Y + rect.Size.Y / 2;
+        var arrow = Enumerable.Range(0, 60).Select(x => (float) x).Where(x => table.IsOnFoldArrow(new Vector2(x, y))).ToList();
+        var onArrow = arrow.Count > 0 ? arrow[arrow.Count / 2] : 0;
+        Check("the fold arrow is found left of the name, and only there", arrow.Count > 4 && !table.IsOnFoldArrow(new Vector2(rect.Position.X + 60, y)));
+        Check("nothing can be dropped while nothing is dragged", table.DropModeFlags == 0);
+
+        // Input goes in as the window sees it, which may be scaled.
+        Vector2 At(float x) => GetViewport().GetFinalTransform() * (table.GetGlobalRect().Position + new Vector2(x, y));
+        void Push(InputEvent e) => GetViewport().PushInput(e);
+        void Move(float x, bool held) => Push(new InputEventMouseMotion { Position = At(x), GlobalPosition = At(x), Relative = new Vector2(1, 0), ButtonMask = held ? MouseButtonMask.Left : 0 });
+        void Button(float x, bool pressed) => Push(new InputEventMouseButton { Position = At(x), GlobalPosition = At(x), ButtonIndex = MouseButton.Left, Pressed = pressed, ButtonMask = pressed ? MouseButtonMask.Left : 0 });
+        async System.Threading.Tasks.Task Rest(float x, bool held) {
+            // Longer than Godot waits before it unfolds what the pointer rests on.
+            for (var i = 0; i < 30; i++) {
+                Move(x + (i % 2), held);
+                await ToSignal(GetTree().CreateTimer(0.05), SceneTreeTimer.SignalName.Timeout);
+            }
+        }
+
+        folder.Collapsed = false;
+        Move(onArrow, false);
+        Button(onArrow, true);
+        Button(onArrow, false);
+        await Rest(onArrow, false);
+        Check("a click on the arrow folds, and the folder stays folded with the pointer on it", table.GroupItem("%welcome").Collapsed);
+
+        table.GroupItem("%welcome").Collapsed = false;
+        Move(onArrow, false);
+        Button(onArrow, true);
+        await Rest(onArrow + 14, true);
+        var dragging = GetViewport().GuiIsDragging();
+        Button(onArrow + 14, false);
+        await Settle();
+        Check("a shaking hand on the arrow drags nothing, and the folder stays folded", !dragging && table.GroupItem("%welcome").Collapsed);
+
+        var name = rect.Position.X + 60;
+        Move(name, false);
+        Button(name, true);
+        await Rest(name + 14, true);
+        dragging = GetViewport().GuiIsDragging();
+        var whileDragged = table.GroupItem("%welcome").Collapsed;
+        Button(name + 14, false);
+        await Settle();
+        Check("a folded folder dragged over itself stays folded", dragging && whileDragged && table.GroupItem("%welcome").Collapsed);
+        Check("after the drag, nothing can be dropped again", table.DropModeFlags == 0);
+        table.GroupItem("%welcome").Collapsed = false;
+    }
 
     async System.Threading.Tasks.Task Settle() {
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

@@ -112,8 +112,6 @@ public partial class TranslationTable : Tree {
         SelectMode = SelectModeEnum.Single;
         ColumnTitlesVisible = true;
         AllowRmbSelect = true;
-        // Only shows while something is dragged, which only the tree view allows.
-        DropModeFlags = (int) DropModeFlagsEnum.OnItem;
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
         SizeFlagsVertical = SizeFlags.ExpandFill;
 
@@ -427,6 +425,25 @@ public partial class TranslationTable : Tree {
         if (GroupPathOf(item) is not { } path) return;
         if (item.Collapsed) Include(_collapsed, path);
         else _collapsed.Remove(path);
+
+        // While something is dragged, Godot unfolds a folder the pointer rests on, so it can be
+        // dropped into. One it cannot go into — itself, the folder it is in — folds back.
+        if (!item.Collapsed && IsInsideTree() && GetViewport().GuiIsDragging() && MovesFor(GetViewport().GuiGetDragData(), path) == null) {
+            CallDeferred(MethodName.FoldAgain, path);
+        }
+    }
+
+    void FoldAgain(string path) {
+        if (GroupItem(path) is { } item) item.Collapsed = true;
+    }
+
+    /// <summary>
+    /// Whether a press there hits the arrow that folds and unfolds an item: what Godot does with it
+    /// is fold, so it starts no drag.
+    /// </summary>
+    public bool IsOnFoldArrow(Vector2 position) {
+        var item = GetItemAtPosition(position);
+        return item?.GetFirstChild() != null && position.X < GetItemAreaRect(item, 0).Position.X + GetThemeConstant("item_margin");
     }
 
     // ---- moving by drag and drop -------------------------------------------------------------
@@ -444,7 +461,8 @@ public partial class TranslationTable : Tree {
     }
 
     public override Variant _GetDragData(Vector2 atPosition) {
-        if (IsEditing) return default;
+        // A hand that shakes while folding would drag the folder, and Godot unfolds it again under the pointer.
+        if (IsEditing || IsOnFoldArrow(atPosition)) return default;
         var data = DragDataFor(GetItemAtPosition(atPosition));
         if (data == null) return default;
 
@@ -454,7 +472,12 @@ public partial class TranslationTable : Tree {
         return data;
     }
 
-    public override bool _CanDropData(Vector2 atPosition, Variant data) => MovesFor(data, FolderAt(atPosition)) != null;
+    public override bool _CanDropData(Vector2 atPosition, Variant data) {
+        // Set only while something is dragged; Godot clears it when the drag ends. Set for good, it
+        // unfolds any folded folder the pointer rests on — right after a click that folded it, say.
+        DropModeFlags = (int) DropModeFlagsEnum.OnItem;
+        return MovesFor(data, FolderAt(atPosition)) != null;
+    }
 
     public override void _DropData(Vector2 atPosition, Variant data) => Move(data, FolderAt(atPosition));
 
