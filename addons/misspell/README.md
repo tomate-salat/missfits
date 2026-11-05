@@ -190,6 +190,21 @@ label.Text = TrN("You have {n} coin.", "You have {n} coins.", n).Replace("{n}", 
   files already there (`fr.po` beside `de.po`, `dialogue.fr.po` beside `dialogue.de.po`). It can add
   the file to *Project Settings → Localization → Translations* for you.
 - **Text** adds a text by hand to every file — for projects without a template.
+- **Import** takes texts over from a translation CSV or another catalog of the project (or any
+  `.csv`, `.pot`, `.po` picked with *Browse…*). The texts show as a tree of their keys, all ticked
+  but the ones already here; ticking a folder ticks what is in it. Imported texts go into the
+  template and every language, with their translations; a language the source has and this set
+  has not is added (and put into the project's translations when the others are). A text already
+  here keeps its translations, only empty ones are filled. An import is one undo step, unsaved
+  until you save.
+  - A **CSV** is read as Godot imports it: keys in the first column, a language per column,
+    `?context` for the context, columns starting with `_` left out, delimiter and unescaping as
+    its `.import` says. It is only read — remove it from the project's translations yourself once
+    its texts are here.
+  - **Move** (for catalogs) takes the ticked texts out of the source too, and saves both at once, so
+    a text is never in neither. It cannot be undone.
+- **New catalog** (the page next to the folder) makes an empty template and opens it. To **split** a
+  catalog: make a new one, *Import* from the old one with *Move*, and tick what goes.
 - **Rename** (the pencil next to *Reload*) gives the catalogs a new name: `shop.pot` becomes
   `store.pot`, and the languages named after it go along (`shop.de.po` → `store.de.po`); ones named
   only by their language (`de.po`) stay. The dialog lists every file it renames. It happens on disk

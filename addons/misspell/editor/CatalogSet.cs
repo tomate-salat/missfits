@@ -196,10 +196,11 @@ public sealed class CatalogSet {
     /// Runs one edit of some files as one undo step. <paramref name="structural"/> means rows may
     /// have come, gone or changed their source, so the rows are rebuilt.
     /// </summary>
-    void Change(string name, IEnumerable<CatalogFile> files, Action edit, bool structural = false) {
+    void Change(string name, IEnumerable<CatalogFile> files, Action edit, bool structural = false, ICollection<CatalogFile> added = null) {
         var touched = files.Distinct().ToArray();
         _renames.Clear();
-        var before = touched.Select(f => f.Catalog.Clone()).ToArray();
+        // A file the step adds was not there before it: undo takes it out of the set again.
+        var before = touched.Select(f => added?.Contains(f) == true ? null : f.Catalog.Clone()).ToArray();
         edit();
         var after = touched.Select(f => f.Catalog.Clone()).ToArray();
 
@@ -502,6 +503,77 @@ public sealed class CatalogSet {
         _undo[^1] = _undo[^1] with { Before = [null] };
         file.UpdateDirty();
         return file;
+    }
+
+    // ---- importing ---------------------------------------------------------------------------
+
+    public sealed record ImportResult(int Added, int Filled, List<CatalogFile> NewLanguages);
+
+    /// <summary>
+    /// Takes <paramref name="rows"/> of another set over, as one undo step: into the template, and
+    /// into every language with its translation from the source. A language the source has and this
+    /// set has not is added. A text already here keeps its translations; only empty ones are filled.
+    /// </summary>
+    public ImportResult Import(CatalogSet source, IReadOnlyCollection<CatalogRow> rows) {
+        var languages = new List<(CatalogFile Target, CatalogFile Source)>();
+        var added = new List<CatalogFile>();
+        foreach (var from in source.Languages) {
+            var locale = from.Locale;
+            var target = locale.Length == 0 ? null : Languages.FirstOrDefault(f => string.Equals(f.Locale, locale, StringComparison.OrdinalIgnoreCase));
+            if (target == null && locale.Length > 0 && rows.Any(r => source.EntryOf(r, from) is { } e && e.IsTranslated(1))) {
+                var path = PathForLanguage(locale);
+                if (Files.Any(f => f.Path == path)) continue;
+                target = new CatalogFile { Path = path, Catalog = PoCatalog.Create(locale, from.Catalog.Plurals) };
+                added.Add(target);
+            }
+            if (target != null) languages.Add((target, from));
+        }
+        Files.AddRange(added);
+        SortFiles();
+
+        int newRows = 0, filled = 0;
+        Change(rows.Count == 1 ? "Import a text" : $"Import {rows.Count} texts", Files, () => {
+            // A new language has every text already here, untranslated, as one added by hand.
+            var here = Rows.Select(SourceOf).Where(e => e != null).ToList();
+            foreach (var file in added) {
+                foreach (var entry in here) file.Catalog.Entries.Add(entry.Untranslated(file.Catalog.Plurals.Count));
+                file.Index();
+            }
+            foreach (var row in rows) {
+                if (source.SourceOf(row) is not { } origin) continue;
+                var isNew = Rows.All(r => r.Key != row.Key) && Files.All(f => f.Find(row.Key) == null);
+                if (isNew) newRows++;
+                foreach (var file in Files) {
+                    var forms = file.IsTemplate ? 2 : file.Catalog.Plurals.Count;
+                    var from = languages.FirstOrDefault(l => l.Target == file).Source;
+                    var translated = from == null ? null : source.EntryOf(row, from);
+                    var entry = file.Find(row.Key);
+                    if (entry == null) {
+                        entry = translated != null && !file.IsTemplate ? translated.Clone() : origin.Untranslated(forms);
+                        entry.FitForms(forms);
+                        file.Catalog.Entries.Add(entry);
+                        file.Index();
+                    } else if (translated != null && !file.IsTemplate && !entry.IsTranslated(forms) && translated.IsTranslated(1)) {
+                        entry.Strings = [.. translated.Strings];
+                        entry.FitForms(forms);
+                        entry.Fuzzy = translated.Fuzzy;
+                        // In a language that is new, nothing was there to fill.
+                        if (!added.Contains(file)) filled++;
+                    }
+                }
+            }
+        }, structural: true, added: added);
+        return new ImportResult(newRows, filled, added);
+    }
+
+    /// <summary>An empty template at <paramref name="path"/>, written at once: a start for texts imported or moved in.</summary>
+    public static string CreateTemplate(string path) {
+        if (!path.EndsWith(".pot", StringComparison.OrdinalIgnoreCase)) path += ".pot";
+        if (FileAccess.FileExists(path)) return $"{path.GetFile()} is already there.";
+        using var file = FileAccess.Open(path, FileAccess.ModeFlags.Write);
+        if (file == null) return $"Cannot write {path}: {FileAccess.GetOpenError()}.";
+        file.StoreString(PoCatalog.Create(null).Write());
+        return null;
     }
 
     // ---- template ----------------------------------------------------------------------------

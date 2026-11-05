@@ -34,6 +34,7 @@ public partial class SpellEditorSelfTest : Node {
             ProblemsAreFound();
             SavingWritesTheFiles();
             await CatalogsAreRenamed();
+            await TextsAreImportedAndMoved();
             await TheTableShowsPluralsAsRows();
             await KeysLaidOutAsPathsShowAsATree();
             LiteralsAreRead();
@@ -289,6 +290,104 @@ public partial class SpellEditorSelfTest : Node {
                                                                                           && set.Files.Any(f => f.Path == $"{folder}/store.pl.po"));
         panel.SaveAll();
         Check("saving writes them there", CatalogSet.ReadText($"{folder}/store.de.po").Contains("Erwerben") && FileAccess.FileExists($"{folder}/store.pl.po"));
+        panel.QueueFree();
+    }
+
+    async System.Threading.Tasks.Task TextsAreImportedAndMoved() {
+        const string folder = $"{Folder}/import";
+        DirAccess.MakeDirRecursiveAbsolute(folder);
+        using (var dir = DirAccess.Open(folder)) {
+            foreach (var file in dir.GetFiles()) dir.Remove(file);
+        }
+        Write("import/hud.csv", """
+            keys,en,de,_note
+            %hud/title,Title,Titel,a note
+            %hud/help,"Line one
+            Line two",Zeile\neins,
+            %hud/menu/start,Start,,
+            %hud/title,Again,Nochmal,
+            """);
+        Write("import/hud.csv.import", "[remap]\n\nimporter=\"csv_translation\"\n\n[params]\n\ndelimiter=0\nunescape_keys=false\nunescape_translations=true");
+        Write("import/game.pot", "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"%hud/title\"\nmsgstr \"\"\n\nmsgid \"Other\"\nmsgstr \"\"");
+        Write("import/game.de.po", "msgid \"\"\nmsgstr \"\"\n\"Language: de\\n\"\n\nmsgid \"%hud/title\"\nmsgstr \"\"\n\nmsgid \"Other\"\nmsgstr \"Anderes\"");
+        Write("import/shop.pot", "msgid \"\"\nmsgstr \"\"\n\nmsgid \"%shop/buy\"\nmsgstr \"\"\n\nmsgid \"%shop/sell\"\nmsgstr \"\"");
+        Write("import/shop.de.po", "msgid \"\"\nmsgstr \"\"\n\"Language: de\\n\"\n\nmsgid \"%shop/buy\"\nmsgstr \"Kaufen\"\n\nmsgid \"%shop/sell\"\nmsgstr \"Verkaufen\"");
+
+        // Reading a CSV as Godot imports it.
+        var problems = new List<string>();
+        var csv = CsvCatalog.Read($"{folder}/hud.csv", problems);
+        Check("a CSV's keys become the texts, once each", csv.Rows.Select(r => r.Id).SequenceEqual(["%hud/title", "%hud/help", "%hud/menu/start"])
+                                                          && problems.Count == 1 && problems[0].Contains("twice"));
+        Check("its columns the languages, notes left out", csv.Languages.Select(f => f.Locale).SequenceEqual(["de", "en"]));
+        Check("quoted cells keep their line breaks, and translations are unescaped",
+              csv.EntryOf(Row(csv, "%hud/help"), Language(csv, "en"))?.StringAt(0) == "Line one\nLine two"
+              && csv.EntryOf(Row(csv, "%hud/help"), Language(csv, "de"))?.StringAt(0) == "Zeile\neins"
+              && csv.EntryOf(Row(csv, "%hud/menu/start"), Language(csv, "de"))?.StringAt(0) == "");
+        Check("a CSV Godot imports as translations is found", CsvCatalog.IsTranslation($"{folder}/hud.csv") && CsvCatalog.FindAll(folder).SequenceEqual([$"{folder}/hud.csv"]));
+
+        var panel = new MisspellPanel();
+        AddChild(panel);
+        panel.Details.Usages = new KeyUsages(NoCode);
+        await Settle();
+        panel.Open($"{folder}/game.pot");
+        await Settle();
+        var set = panel.Catalogs;
+
+        // Picking in the tree.
+        var dialog = panel.ImportDialog;
+        dialog.Ask(set, [("hud", $"{folder}/hud.csv")]);
+        var hud = dialog.FolderItem("%hud");
+        Check("the dialog shows the keys as a tree, folders first", hud != null && dialog.FolderItem("%hud/menu")?.GetParent() == hud
+                                                                    && hud.GetChild(0) == dialog.FolderItem("%hud/menu"));
+        Check("all ticked but what is here already", !dialog.ItemOf("%hud/title").IsChecked(0) && dialog.ItemOf("%hud/help").IsChecked(0)
+                                                     && hud.IsIndeterminate(0) && dialog.Picked.Count == 2);
+        dialog.SetPicked(hud, false);
+        Check("unticking a folder unticks what is in it", dialog.Picked.Count == 0 && !dialog.ItemOf("%hud/menu/start").IsChecked(0) && !hud.IsIndeterminate(0));
+        dialog.SetPicked(dialog.ItemOf("%hud/menu/start"), true);
+        Check("ticking the last text in a folder ticks the folder", dialog.FolderItem("%hud/menu").IsChecked(0) && hud.IsIndeterminate(0));
+        dialog.PickAll();
+        dialog.Move = true;
+        Check("a CSV is only read, never moved from", dialog.Picked.Count == 3 && !dialog.Move);
+        dialog.Hide();
+
+        var result = panel.Import(dialog.Source, dialog.SourcePath, dialog.Picked, dialog.Move);
+        Check("new texts are added, an empty translation filled, a new language made", result.Added == 2 && result.Filled == 1
+                                                                                       && result.NewLanguages.Select(f => f.Path.GetFile()).SequenceEqual(["game.en.po"]));
+        var de = Language(set, "de");
+        var en = Language(set, "en");
+        Check("into the template and every language", set.Template.Find("%hud/help") != null && set.EntryOf(Row(set, "%hud/help"), de)?.StringAt(0) == "Zeile\neins"
+                                                      && set.EntryOf(Row(set, "%hud/title"), de)?.StringAt(0) == "Titel" && set.EntryOf(Row(set, "Other"), de)?.StringAt(0) == "Anderes"
+                                                      && set.EntryOf(Row(set, "%hud/title"), en)?.StringAt(0) == "Title" && set.EntryOf(Row(set, "Other"), en)?.StringAt(0) == "");
+        Check("unsaved, as any edit", de.Dirty && en.Dirty && !FileAccess.FileExists($"{folder}/game.en.po"));
+        panel.Undo();
+        Check("one undo takes it all back, the new language too", set.Template.Find("%hud/help") == null && set.Languages.All(f => f.Locale != "en")
+                                                                  && set.EntryOf(Row(set, "%hud/title"), Language(set, "de"))?.StringAt(0) == "");
+        panel.Redo();
+        panel.SaveAll();
+        Check("saving writes the new language", CatalogSet.ReadText($"{folder}/game.en.po").Contains("Line one"));
+
+        dialog.Ask(set, []);
+        dialog.Load($"{folder}/game.pot");
+        Check("the catalog open here is no source", dialog.Source == null && dialog.Problems.Count == 1);
+        dialog.Load($"{folder}/shop.pot");
+        dialog.Move = true;
+        Check("another catalog can be moved from", dialog.Source != null && dialog.Move);
+        dialog.Hide();
+
+        // Splitting: a new catalog, and some texts of another moved in.
+        Check("a new catalog is an empty template, opened", panel.NewCatalog($"{folder}/split") == null && panel.Catalogs.Template?.Path == $"{folder}/split.pot"
+                                                            && panel.Catalogs.Rows.Count == 0 && FileAccess.FileExists($"{folder}/split.pot"));
+        Check("not over one that is there", panel.NewCatalog($"{folder}/split.pot") != null);
+        set = panel.Catalogs;
+        var shop = CatalogSet.Open($"{folder}/shop.pot");
+        panel.Import(shop, $"{folder}/shop.pot", [Row(shop, "%shop/buy")], move: true);
+        var split = CatalogSet.Open($"{folder}/split.pot");
+        var left = CatalogSet.Open($"{folder}/shop.pot");
+        Check("a move saves the texts here, with their translations", split.Rows.Select(r => r.Id).SequenceEqual(["%shop/buy"])
+                                                                      && split.EntryOf(Row(split, "%shop/buy"), Language(split, "de"))?.StringAt(0) == "Kaufen" && !panel.IsDirty);
+        Check("and takes them out of the source, on disk", left.Rows.Select(r => r.Id).SequenceEqual(["%shop/sell"])
+                                                           && Language(left, "de").Find("%shop/buy") == null && Language(left, "de").Find("%shop/sell") != null);
+        Check("a move cannot be undone", !set.CanUndo);
         panel.QueueFree();
     }
 

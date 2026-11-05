@@ -47,6 +47,7 @@ public partial class MisspellPanel : VBoxContainer {
     Button _save;
     Button _reload;
     Button _rename;
+    Button _import;
     Button _merge;
     Button _addLanguage;
     Button _addMessage;
@@ -74,6 +75,8 @@ public partial class MisspellPanel : VBoxContainer {
     LineEdit _newName;
     Label _renamePlan;
     FileDialog _openDialog;
+    FileDialog _newCatalogDialog;
+    public ImportDialog ImportDialog { get; private set; }
     Control _empty;
     Control _split;
     readonly List<string> _catalogPaths = [];
@@ -125,6 +128,20 @@ public partial class MisspellPanel : VBoxContainer {
         _openDialog.Connect(FileDialog.SignalName.FileSelected, new Callable(this, MethodName.Open));
         AddChild(_openDialog);
 
+        _newCatalogDialog = new FileDialog {
+            Title = "New catalog",
+            FileMode = FileDialog.FileModeEnum.SaveFile,
+            Access = FileDialog.AccessEnum.Resources,
+            Filters = ["*.pot ; Gettext template"],
+            UseNativeDialog = false,
+        };
+        _newCatalogDialog.Connect(FileDialog.SignalName.FileSelected, new Callable(this, MethodName.NewCatalog));
+        AddChild(_newCatalogDialog);
+
+        ImportDialog = new ImportDialog { Name = "ImportDialog" };
+        ImportDialog.Connect(ImportDialog.SignalName.Chosen, new Callable(this, MethodName.OnImportChosen));
+        AddChild(ImportDialog);
+
         RefreshCatalogList();
         UpdateUi();
     }
@@ -142,6 +159,7 @@ public partial class MisspellPanel : VBoxContainer {
         _catalogs.Connect(OptionButton.SignalName.ItemSelected, new Callable(this, MethodName.OnCatalogPicked));
         bar.AddChild(_catalogs);
         bar.AddChild(Tool("", "Open a .po or .pot file, and the files that go with it", MethodName.ShowOpenDialog, "Load"));
+        bar.AddChild(Tool("", "New catalog: an empty template (.pot), to import texts into — or to move some of another one into, splitting it", MethodName.ShowNewCatalogDialog, "New"));
         _reload = Tool("", "Read the files from disk again, dropping unsaved changes", MethodName.ReloadPressed, "Reload");
         bar.AddChild(_reload);
         _rename = Tool("", "Rename the template, and the languages named after it", MethodName.RenamePressed, "Rename");
@@ -156,6 +174,8 @@ public partial class MisspellPanel : VBoxContainer {
         bar.AddChild(_addFolder);
         _addLanguage = Tool("Language", "Add a language: a new .po file with every text of the template", MethodName.AddLanguagePressed, "Translation");
         bar.AddChild(_addLanguage);
+        _import = Tool("Import", "Import texts from a translation CSV or another catalog, or move them here", MethodName.ImportPressed, "");
+        bar.AddChild(_import);
         _merge = Tool("Update", "Update from the template: add its new texts to every language, and mark texts gone from it obsolete", MethodName.MergePressed, "ImportCheck");
         bar.AddChild(_merge);
         bar.AddChild(Gap());
@@ -530,6 +550,87 @@ public partial class MisspellPanel : VBoxContainer {
 
     void ShowOpenDialog() => _openDialog.PopupCentered(new Vector2I(800, 500));
 
+    // ---- new catalogs, importing -------------------------------------------------------------
+
+    void ShowNewCatalogDialog() {
+        _newCatalogDialog.CurrentFile = "messages.pot";
+        _newCatalogDialog.PopupCentered(new Vector2I(800, 500));
+    }
+
+    /// <summary>Writes an empty template there and opens it.</summary>
+    public string NewCatalog(string path) {
+        var error = CatalogSet.CreateTemplate(path);
+        if (error != null) {
+            SetStatus(error, warning: true);
+            return error;
+        }
+        if (!path.EndsWith(".pot")) path += ".pot";
+        if (Engine.IsEditorHint()) EditorInterface.Singleton.GetResourceFilesystem().Scan();
+        Open(path);
+        SetStatus($"Made {path.GetFile()}. Import texts into it, or move some of another catalog here.");
+        return null;
+    }
+
+    void ImportPressed() {
+        if (Catalogs == null) return;
+        var sources = CsvCatalog.FindAll().Select(p => ($"{p}  (CSV)", p)).ToList();
+        sources.AddRange(CatalogSet.FindAll().Where(c => _set.Files.All(f => f.Path != c.Path)));
+        ImportDialog.Ask(_set, sources);
+    }
+
+    void OnImportChosen() {
+        var dialog = ImportDialog;
+        if (dialog.Source == null) return;
+        foreach (var problem in dialog.Problems) GD.PushWarning($"Misspell: {dialog.SourcePath}: {problem}");
+        Import(dialog.Source, dialog.SourcePath, dialog.Picked, dialog.Move);
+    }
+
+    /// <summary>
+    /// Takes texts of another set over, as one undo step. New languages are added to the project's
+    /// translations when the languages here, or the ones they come from, are. A move takes the texts
+    /// out of the source and saves both, so no text is ever in neither.
+    /// </summary>
+    public CatalogSet.ImportResult Import(CatalogSet source, string sourcePath, IReadOnlyCollection<CatalogRow> rows, bool move) {
+        if (Catalogs == null || rows.Count == 0) return null;
+        var result = _set.Import(source, rows);
+
+        var registered = Registered();
+        var anyHere = _set.Files.Any(f => registered.Contains(f.Path));
+        foreach (var file in result.NewLanguages) {
+            var from = source.Languages.FirstOrDefault(f => f.Locale == file.Locale);
+            var fromRegistered = from != null && (registered.Contains(from.Path) || registered.Contains(CsvCatalog.TranslationPath(sourcePath, file.Locale)));
+            if (anyHere || fromRegistered) _register.Add(file.Path);
+        }
+
+        Table.Rebuild();
+        AfterChange();
+        ShowDetails();
+
+        var what = $"{result.Added} text{(result.Added == 1 ? "" : "s")}";
+        if (result.Filled > 0) what += $", {result.Filled} translation{(result.Filled == 1 ? "" : "s")} filled in";
+        if (result.NewLanguages.Count > 0) what += $", new: {string.Join(", ", result.NewLanguages.Select(f => f.Path.GetFile()))}";
+        if (!move) {
+            SetStatus($"Imported {what} from {sourcePath.GetFile()}. Save to keep it.");
+            return result;
+        }
+
+        SaveAll();
+        source.DeleteRows($"Move {rows.Count} texts away", rows);
+        var saved = source.SaveAll();
+        ReloadTranslations(saved, []);
+        // Every step holds whole files: undoing any of them here would take the texts back out,
+        // and they are gone from the source already.
+        _set.ClearHistory();
+        UpdateUi();
+        SetStatus($"Moved {what} from {sourcePath.GetFile()}; both are saved.");
+        return result;
+    }
+
+    static HashSet<string> Registered() {
+        const string setting = "internationalization/locale/translations";
+        return ProjectSettings.HasSetting(setting) ? [.. ProjectSettings.GetSetting(setting).AsStringArray()] : [];
+    }
+
     // ---- renaming ----------------------------------------------------------------------------
 
     void RenamePressed() {
@@ -888,6 +989,7 @@ public partial class MisspellPanel : VBoxContainer {
         _merge.Disabled = !open || !_set.Languages.Any();
         _addLanguage.Disabled = !open;
         _addMessage.Disabled = !open;
+        _import.Disabled = !open;
         _addFolder.Visible = open && Table.TreeView;
         _empty.Visible = !open;
         _split.Visible = open;
