@@ -172,6 +172,10 @@ has; undo brings dropped ones back.
 **Checks** (the `⚠` column): a placeholder (`{name}`, `%s`, `%d` …) missing from a translation or
 not in the source, a line break at the end of one but not the other, more forms than the language
 has. A plural form may leave the number out — *Eine Münze* for *{n} coins* is fine.
+When the sources are keys (most of them hold a `/`, like `cell/inventory/stats`), a key without
+placeholders says nothing about them: the languages are held against each other instead — a
+placeholder no other language has, or one all the others have and this one lacks, is a problem —
+and line breaks are not checked. Sources written as text are checked as before.
 
 In the game, use `TrN` (C#) or `tr_n` (GDScript); Godot picks the form by the same rule:
 

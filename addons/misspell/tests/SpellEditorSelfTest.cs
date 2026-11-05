@@ -212,6 +212,21 @@ public partial class SpellEditorSelfTest : Node {
 
         set.SetTranslation(Row(set, "You have {n} coin."), de, 0, "Eine Münze.");
         Check("a plural form may leave the number out", set.ProblemsOf(Row(set, "You have {n} coin."), de).All(p => !p.StartsWith("one:")));
+        Check("sentences as sources are no keys", !set.SourcesAreKeys);
+
+        // Keys say nothing about placeholders: the languages are held against each other.
+        CatalogFile File(string path, string text) => new() { Path = path, Catalog = PoCatalog.Parse(text), IsTemplate = path.EndsWith(".pot") };
+        var keys = CatalogSet.FromFiles("res://l",
+            File("res://l/k.pot", "msgid \"cell/stats\"\nmsgstr \"\"\n\nmsgid \"cell/odd\"\nmsgstr \"\"\n\nmsgid \"cell/alone\"\nmsgstr \"\"\n\nmsgid \"title\"\nmsgstr \"\"\n"),
+            File("res://l/k.de.po", "msgid \"\"\nmsgstr \"Language: de\\n\"\n\nmsgid \"cell/stats\"\nmsgstr \"{0} DPS\\n{1} Kugeln\"\n\nmsgid \"cell/odd\"\nmsgstr \"{0} und {1}\"\n\nmsgid \"cell/alone\"\nmsgstr \"{0}\\n\"\n\nmsgid \"title\"\nmsgstr \"Titel\"\n"),
+            File("res://l/k.en.po", "msgid \"\"\nmsgstr \"Language: en\\n\"\n\nmsgid \"cell/stats\"\nmsgstr \"{0} DPS\\n{1} Rounds\"\n\nmsgid \"cell/odd\"\nmsgstr \"{0}\"\n\nmsgid \"cell/alone\"\nmsgstr \"\"\n\nmsgid \"title\"\nmsgstr \"Title\"\n"));
+        var kde = Language(keys, "de");
+        var ken = Language(keys, "en");
+        Check("sources that are mostly paths are keys", keys.SourcesAreKeys);
+        Check("for a key, placeholders all languages share are fine", keys.ProblemsOf(Row(keys, "cell/stats"), kde).Count == 0 && keys.ProblemsOf(Row(keys, "cell/stats"), ken).Count == 0);
+        Check("one only some languages have is a problem on both sides", keys.ProblemsOf(Row(keys, "cell/odd"), kde).SequenceEqual(["{1} is in no other language"])
+                                                                          && keys.ProblemsOf(Row(keys, "cell/odd"), ken).SequenceEqual(["{1} is missing, the other languages have it"]));
+        Check("with no other language to compare, and no line break check, a key has none", keys.ProblemsOf(Row(keys, "cell/alone"), kde).Count == 0);
     }
 
     void SavingWritesTheFiles() {

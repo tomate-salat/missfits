@@ -164,6 +164,7 @@ public sealed class CatalogSet {
                 Rows.Add(row);
             }
         }
+        SourcesAreKeys = Rows.Count > 0 && Rows.Count(r => r.Id.Contains('/')) * 2 >= Rows.Count;
     }
 
     public PoEntry EntryOf(CatalogRow row, CatalogFile file) => row == null ? null : file?.Find(row.Key);
@@ -768,6 +769,7 @@ public sealed class CatalogSet {
         var forms = row.IsPlural ? plurals.Count : 1;
         var singular = PlaceholdersOf(row.Id);
         var all = row.IsPlural ? singular.Concat(PlaceholdersOf(row.IdPlural)).ToHashSet() : singular.ToHashSet();
+        if (SourcesAreKeys && all.Count == 0) return ProblemsAgainstOthers(row, file, entry, forms);
 
         for (var form = 0; form < forms; form++) {
             var text = entry.StringAt(form);
@@ -785,6 +787,42 @@ public sealed class CatalogSet {
             if (source.EndsWith('\n') != text.EndsWith('\n')) problems.Add($"{label}the source {(source.EndsWith('\n') ? "ends" : "does not end")} with a line break");
         }
 
+        if (row.IsPlural && entry.Strings.Count > plurals.Count) problems.Add($"has {entry.Strings.Count} plural forms, the language {plurals.Count}");
+        return problems;
+    }
+
+    /// <summary>
+    /// Whether the sources are keys (<c>cell/inventory/stats</c>) rather than the text itself, as
+    /// gettext has it: most of them hold a <c>/</c>, which sentences rarely do. Set by <see cref="RebuildRows"/>.
+    /// </summary>
+    public bool SourcesAreKeys { get; private set; }
+
+    /// <summary>
+    /// For a key, which says nothing about placeholders: the languages are held against each other.
+    /// One a translation has and no other language does, or one it lacks that all the others have,
+    /// is a problem. Line breaks are left alone — a key never ends with one.
+    /// </summary>
+    List<string> ProblemsAgainstOthers(CatalogRow row, CatalogFile file, PoEntry entry, int forms) {
+        var problems = new List<string>();
+        var plurals = file.Catalog.Plurals;
+        var others = Languages.Where(f => f != file)
+            .Select(f => EntryOf(row, f))
+            .Where(e => e != null && e.Strings.Any(s => !string.IsNullOrEmpty(s)))
+            .Select(e => e.Strings.SelectMany(PlaceholdersOf).ToHashSet())
+            .ToList();
+        if (others.Count == 0) return problems;
+        var anywhere = others.SelectMany(p => p).ToHashSet();
+
+        for (var form = 0; form < forms; form++) {
+            var text = entry.StringAt(form);
+            if (text.Length == 0) continue;
+            var label = row.IsPlural ? $"{plurals.Names[form]}: " : "";
+            var found = PlaceholdersOf(text);
+            foreach (var unknown in found.Where(p => !anywhere.Contains(p)).Distinct()) problems.Add($"{label}{unknown} is in no other language");
+            if (!row.IsPlural) {
+                foreach (var missing in anywhere.Where(p => !found.Contains(p) && others.All(o => o.Contains(p)))) problems.Add($"{missing} is missing, the other languages have it");
+            }
+        }
         if (row.IsPlural && entry.Strings.Count > plurals.Count) problems.Add($"has {entry.Strings.Count} plural forms, the language {plurals.Count}");
         return problems;
     }
