@@ -217,9 +217,9 @@ public partial class SpellEditorSelfTest : Node {
         // Keys say nothing about placeholders: the languages are held against each other.
         CatalogFile File(string path, string text) => new() { Path = path, Catalog = PoCatalog.Parse(text), IsTemplate = path.EndsWith(".pot") };
         var keys = CatalogSet.FromFiles("res://l",
-            File("res://l/k.pot", "msgid \"cell/stats\"\nmsgstr \"\"\n\nmsgid \"cell/odd\"\nmsgstr \"\"\n\nmsgid \"cell/alone\"\nmsgstr \"\"\n\nmsgid \"title\"\nmsgstr \"\"\n"),
-            File("res://l/k.de.po", "msgid \"\"\nmsgstr \"Language: de\\n\"\n\nmsgid \"cell/stats\"\nmsgstr \"{0} DPS\\n{1} Kugeln\"\n\nmsgid \"cell/odd\"\nmsgstr \"{0} und {1}\"\n\nmsgid \"cell/alone\"\nmsgstr \"{0}\\n\"\n\nmsgid \"title\"\nmsgstr \"Titel\"\n"),
-            File("res://l/k.en.po", "msgid \"\"\nmsgstr \"Language: en\\n\"\n\nmsgid \"cell/stats\"\nmsgstr \"{0} DPS\\n{1} Rounds\"\n\nmsgid \"cell/odd\"\nmsgstr \"{0}\"\n\nmsgid \"cell/alone\"\nmsgstr \"\"\n\nmsgid \"title\"\nmsgstr \"Title\"\n"));
+            File("res://l/k.pot", "msgid \"cell/stats\"\nmsgstr \"\"\n\nmsgid \"cell/odd\"\nmsgstr \"\"\n\nmsgid \"cell/alone\"\nmsgstr \"\"\n\nmsgid \"title\"\nmsgstr \"\"\n\nmsgid \"%shop/buy\"\nmsgstr \"\"\n"),
+            File("res://l/k.de.po", "msgid \"\"\nmsgstr \"Language: de\\n\"\n\nmsgid \"cell/stats\"\nmsgstr \"{0} DPS\\n{1} Kugeln\"\n\nmsgid \"cell/odd\"\nmsgstr \"{0} und {1}\"\n\nmsgid \"cell/alone\"\nmsgstr \"{0}\\n\"\n\nmsgid \"title\"\nmsgstr \"Titel\"\n\nmsgid \"%shop/buy\"\nmsgstr \"Kaufen\"\n"),
+            File("res://l/k.en.po", "msgid \"\"\nmsgstr \"Language: en\\n\"\n\nmsgid \"cell/stats\"\nmsgstr \"{0} DPS\\n{1} Rounds\"\n\nmsgid \"cell/odd\"\nmsgstr \"{0}\"\n\nmsgid \"cell/alone\"\nmsgstr \"\"\n\nmsgid \"title\"\nmsgstr \"Title\"\n\nmsgid \"%shop/buy\"\nmsgstr \"Buy\"\n"));
         var kde = Language(keys, "de");
         var ken = Language(keys, "en");
         Check("sources that are mostly paths are keys", keys.SourcesAreKeys);
@@ -227,6 +227,8 @@ public partial class SpellEditorSelfTest : Node {
         Check("one only some languages have is a problem on both sides", keys.ProblemsOf(Row(keys, "cell/odd"), kde).SequenceEqual(["{1} is in no other language"])
                                                                           && keys.ProblemsOf(Row(keys, "cell/odd"), ken).SequenceEqual(["{1} is missing, the other languages have it"]));
         Check("with no other language to compare, and no line break check, a key has none", keys.ProblemsOf(Row(keys, "cell/alone"), kde).Count == 0);
+        Check("a key that looks like it holds a placeholder (%shop starts with %s) holds none", keys.ProblemsOf(Row(keys, "%shop/buy"), kde).Count == 0
+                                                                                                && keys.ProblemsOf(Row(keys, "%shop/buy"), ken).Count == 0);
     }
 
     void SavingWritesTheFiles() {

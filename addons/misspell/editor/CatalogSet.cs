@@ -769,7 +769,8 @@ public sealed class CatalogSet {
         var forms = row.IsPlural ? plurals.Count : 1;
         var singular = PlaceholdersOf(row.Id);
         var all = row.IsPlural ? singular.Concat(PlaceholdersOf(row.IdPlural)).ToHashSet() : singular.ToHashSet();
-        if (SourcesAreKeys && all.Count == 0) return ProblemsAgainstOthers(row, file, entry, forms);
+        // A key is a name, not a format string, whatever it holds: %shop/buy starts with no %s.
+        if (SourcesAreKeys) return ProblemsAgainstOthers(row, file, entry, forms);
 
         for (var form = 0; form < forms; form++) {
             var text = entry.StringAt(form);
@@ -798,7 +799,8 @@ public sealed class CatalogSet {
     public bool SourcesAreKeys { get; private set; }
 
     /// <summary>
-    /// For a key, which says nothing about placeholders: the languages are held against each other.
+    /// For a key, which says nothing about placeholders, even when it looks like it holds some: the
+    /// languages are held against each other.
     /// One a translation has and no other language does, or one it lacks that all the others have,
     /// is a problem. Line breaks are left alone — a key never ends with one.
     /// </summary>
