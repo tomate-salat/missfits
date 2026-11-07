@@ -106,6 +106,105 @@ Offen:
 - **Entwirren:** Umgesetzt sind Ports (Reroute ohne ausgehenden Draht, im Core, also auch in `misstate`) und Optionen, die ausdrücklich zurückführen (`DialogueOption.Back`). Weitere Ideen, noch nicht gebaut: nur die Drähte der ausgewählten Box hervorheben; automatisch anordnen. Verworfen: ein zweites "sonst"-Ziel an der Option.
 - **Text nur im Inspector:** Sprecher und Text einer Zeile lassen sich im Graph nicht direkt tippen.
 
+## misspeak neu: kleine Boxen statt Abschnitte
+
+Der Graph von misspeak ist unintuitiv: Eine Box ist ein ganzer Abschnitt mit fünf Arten von Zeilen (Zeile, deren Bedingungen und Actions, Option, deren Bedingungen), Text gibt es nur im Inspector, und was eine Box tut, steht nicht an ihr. Am schlimmsten: Eine Verzweigung ist ein Abschnitt ohne Zeilen, dessen Optionen keinen Text haben. Vorbild für den Neubau ist der Graph von misswire.
+
+### Grundsätze
+
+- **Eine Box, eine Sache.** Was eine Box tut, zeigt ihre Art (Farbe, Kopfzeile), nie ein Feld, das leer ist oder nicht.
+- **Stapel für gerade Strecken.** Boxen rasten untereinander ein; im Stapel geht es von oben nach unten, ohne Draht.
+- **Ein Draht ist ein Abstecher.** Erst dorthin, und wenn dort nichts mehr folgt, zurück und unter der Box weiter, von der der Draht kam. An jeder Box: die Box selbst, dann ihr Draht, dann die Box darunter.
+- **Bedingungen sind gestrichelt.** Ein gestrichelter Draht gibt nur eine Bedingung mit und führt nie weiter (die Regel aus misswire).
+- **Der Dialog endet** an einer Ende-Box oder wenn nichts mehr übrig ist, wohin zurückgegangen werden kann.
+- **Geschrieben wird im Graph.** Text und Sprecher werden in der Box getippt; der Inspector bleibt für Parameter von Actions und Conditions.
+
+Ausprobiert als Klickdummy im Chat (Stand 2026-11-07); was dort gilt, steht hier.
+
+### Boxen
+
+| Box | Inhalt | Draht bedeutet |
+|---|---|---|
+| **Einstieg** | Name, ▶ wenn der Dialog hier beginnt | Abstecher, danach weiter darunter |
+| **Zeile** | Sprecher, Text, Bedingungseingang | Abstecher nach der Zeile, danach weiter darunter |
+| **Action** | eine `ActionNode` (Parameter im Inspector), läuft bis sie nicht mehr Running ist | Abstecher, danach weiter darunter |
+| **Auswahl** | Modus, eine Zeile pro Option mit Text und Bedingungseingang | Abstecher der gewählten Option |
+| **Verzweigung** | eine Zeile pro Fall mit Bedingungseingang, dazu „sonst“ | Abstecher des ersten Falls, der hält, sonst von „sonst“; danach weiter darunter |
+| **Ende** | – | beendet den ganzen Dialog sofort |
+| **Auswahl verlassen** | – | geht hinter die innerste wiederholende Auswahl (weiter unter ihr) |
+| **Bedingung** | eine `ConditionNode` | gestrichelt, an beliebig viele Eingänge |
+| **Kombination** | *alle*, *eine* oder *keine* der angeschlossenen Bedingungen | gestrichelt, wie eine Bedingung |
+
+Eine Verzweigung, deren „sonst“ nirgendwohin führt, ist damit ein „wenn“ mitten im Stapel. Wiederverwendbare Strecken sind Stapel, zu denen mehrere Drähte führen. Reroutes und Ports bleiben.
+
+**Modus der Auswahl:**
+
+- *einmal* (Standard): wählen, Abstecher, danach weiter unter der Auswahl.
+- *wiederholen*: nach dem Abstecher kommt dieselbe Auswahl wieder (Gesprächs-Hub). Raus geht es über Ende oder Auswahl verlassen; hat sie keinen erreichbaren Ausweg, warnt der Editor.
+- *bis alle gewählt*: wie wiederholen, gewählte Optionen verschwinden; sind keine mehr da, geht es unter der Auswahl weiter.
+
+Wird nichts angeboten, geht es unter der Auswahl weiter. Eine Option ohne Draht macht nichts extra.
+
+**Bedingungen.** Wofür eine gilt, folgt aus dem Eingang, an dem sie hängt:
+
+| Bedingung hängt an … | bedeutet |
+|---|---|
+| einer Option | wird sie angeboten? |
+| einer Zeile | wird sie gesagt? Eine übersprungene Zeile überspringt auch ihren Abstecher. |
+| einem Fall einer Verzweigung | geht es dort weiter? (der erste, der hält) |
+
+Mehrere Bedingungen an einem Eingang müssen alle halten. Kombiniert wird mit der Kombinations-Box: ein Eingang für beliebig viele Drähte, ein Ausgang, ein Schalter *alle* (Sequenz), *eine* (Selektor) oder *keine*. Kombinationen lassen sich ineinander stecken, Kreise werden beim Verbinden abgelehnt. Wo eine Kombination hängt, zeigt die Zeile den ganzen Ausdruck (`wenn (gold ≥ 5 oder hat Gutschein)`). Eine Bedingungs-Box kann an mehreren Eingängen hängen und ist dann einmal da statt kopiert.
+
+### Datenmodell
+
+- `Dialogue` hält `Steps`, `Conditions` (Bedingungen und Kombinationen), `Reroutes`, `Groups`, `StartId`, `Blackboard`, `Description`, `SpeakerAsTranslationContext`.
+- `DialogueStep` (Basis): `Id`, `GraphPosition`, `Below` (Id des Schritts, der im Stapel darunter hängt; dessen Position wird berechnet statt gespeichert).
+- Ableitungen: `DialogueEntry` (`Name`, `Wire`), `DialogueLine` (`SpokenBy`, `Text`, `ConditionIds`, `Wire`), `DialogueAction` (`Action`, `Wire`), `DialogueChoice` (`Mode`, `Options` mit `Id`, `Text`, `ConditionIds`, `Wire`), `DialogueBranch` (`Cases` mit `Id`, `ConditionIds`, `Wire`; `ElseWire`), `DialogueEnd`, `DialogueLeave`.
+- `DialogueCondition` (`Id`, `GraphPosition`, `Condition`) und `DialogueCombination` (`Id`, `GraphPosition`, `Mode`, `InputIds`), beide von einer gemeinsamen Basis.
+- `Wire` ist die Id eines Schritts oder einer Reroute; leer heißt kein Abstecher.
+
+### Laufzeit
+
+- `DialogueInstance` hält den aktuellen Schritt und einen Stapel, wohin es zurückgeht: Schritte und offene wiederholende Auswahlen (mit den schon gewählten Optionen). Ein Abstecher legt nur etwas auf den Stapel, wenn unter der Box etwas hängt; Kreise ohne Boxen darunter lassen ihn also nicht wachsen.
+- Einstieg, Verzweigung, Ende und Auswahl verlassen laufen sofort, eine Action bis sie nicht mehr Running ist, eine Zeile wartet auf `Advance`, eine Auswahl auf `Choose`.
+- Folgt auf eine Zeile ohne Abstecher direkt eine Auswahl, wird beides zusammen gezeigt.
+- Schutz vor Schleifen ohne Warten: höchstens N Schritte pro Tick, dann eine Warnung und Abbruch.
+- Signale und API bleiben, so weit es geht (`LineShown`, `ChoicesOffered`, `Finished`, `Advance`, `Choose`, `Reshow`). `Current` wird der aktuelle Schritt.
+- `StartDialogueAction.Section` nennt einen Einstieg. Übersetzung: Zeilentexte, Optionstexte und Sprecher wie bisher.
+
+### Editor
+
+- Draht ins Leere ziehen oder Leertaste öffnet eine Suche, was dort entstehen soll: die Boxarten und alle Action- und Condition-Typen. Von einem Bedingungsausgang gezogen bietet sie nur Bedingungen und Kombinationen an.
+- Stapeln: Eine Box nahe unter eine andere ziehen rastet sie ein und fügt sie dort ein. Herausziehen nimmt sie mit allem, was darunter hängt. Ende und Auswahl verlassen nehmen nichts unter sich.
+- Ein Klick auf einen belegten Ausgang löst den Draht.
+- Tippen in der Box: Doppelklick oder F2 auf Text oder Option, Enter in einer Zeile beginnt die nächste darunter.
+- Strg+D dupliziert, Entf löscht (der Stapel schließt sich), Gruppen-Frames für Szenen oder Kapitel, Live-Ansicht und Debugger (aktueller Schritt, genommene Drähte grün, Bedingungen ja oder nein).
+- Wiederverwendung: Box, Zeilen, Reroutes, Ports und Live-Overlay kommen aus misscore. Gestricheltes Overlay und Suche gibt es bisher nur in misswire; sie wandern additiv in den Core.
+
+### Umwandlung alter Dialoge
+
+Beim Laden einmal, wie `UpgradeSpeakers`; danach will der Dialog gespeichert werden. Pro Abschnitt ein Stapel:
+
+- Jede Zeile: ihre Actions als Action-Boxen davor, ihre Bedingungen an der Zeile (Liste auf `Selector`: eine Kombination *eine* dazwischen). Hat die Zeile Bedingungen und Actions, kommt beides in eine Verzweigung, deren einziger Fall auf einen eigenen Stapel aus Actions und Zeile führt.
+- Optionen mit Text werden eine Auswahl *einmal* unter der letzten Zeile, ihr Ziel der Abstecher der Option.
+- Optionen ohne Text werden eine Verzweigung (mit Bedingung ein Fall, die erste ohne Bedingung „sonst“).
+- Beides zusammen: Sobald eine Option mit Text keine Bedingung hat, sind die ohne Text unerreichbar und entfallen. Sonst eine Verzweigung davor: Fall „eine der Optionsbedingungen hält“ führt zur Auswahl, „sonst“ zur Verzweigung der Optionen ohne Text.
+- Eine Option mit `Back`: Die Auswahl, zu der sie zurückführt, wird *wiederholen*, die Option selbst bekommt keinen Abstecher. Unterschied zu früher: Es wiederholt sich nur die Auswahl, nicht die Zeilen davor.
+- Der Startabschnitt und jeder benannte Abschnitt bekommen einen Einstieg mit seinem Namen, damit `StartDialogueAction` weiter findet, was es nennt.
+- Zu wandeln sind heute: `gladiator/resources/dialogues/enter_arena_dialog.tres`, `healer_dialogue.tres` und `misspeak demo/demo_dialogue.tres`.
+
+### Phasen
+
+0. **Spike** im echten Editor: Einrasten von Boxen in `GraphEdit` (Position, Ziehen mit allem darunter) und ein Textfeld in einer Box bei Zoom, inklusive Fokus und Tastenkürzel, die nicht beim Graph landen dürfen.
+1. **Modell, Laufzeit, Umwandlung** mit Selbsttest; die Fälle des alten `SpeakSelfTest` laufen umgewandelt weiter.
+2. **Graph:** Boxen, Abstecher- und Bedingungsdrähte, Tippen in der Box, Suche.
+3. **Stapel, Gruppen, Reroutes, Ports, Live-Ansicht, Debugger.**
+4. **Wandeln** der drei Dialoge, alte Klassen entfernen, README.
+
+Entschieden: Eine Action-Box hält eine Action; mehrere sind ein Stapel.
+
+
+
 ## Was misspell zeigt
 
 - Ein Werkzeug ohne Runtime-Knoten: ein eigener Hauptbildschirm im Editor, der `.po`/`.pot`-Dateien als Tabelle zeigt. Zeilen sind Texte, Spalten Sprachen; ein Template und die Sprachen daneben werden zusammen geöffnet (gleicher Ordner, gleiche Domain, `de.po` gehört zum einzigen `.pot` im Ordner).
