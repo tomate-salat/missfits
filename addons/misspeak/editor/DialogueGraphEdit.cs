@@ -114,6 +114,8 @@ public partial class DialogueGraphEdit : MissGraphEdit {
         ShowArrangeButton = false;
         MinimapEnabled = false;
         AddValidConnectionType(StepBox.CheckPort, StepBox.CheckPort);
+        // A line has one input, for the wires that lead to it and the checks that decide on it.
+        AddValidConnectionType(StepBox.CheckPort, StepBox.FlowPort);
 
         _menu = new PopupMenu { Name = "Menu" };
         AddChild(_menu, false, InternalMode.Back);
@@ -906,7 +908,8 @@ public partial class DialogueGraphEdit : MissGraphEdit {
     void OnConnectionRequest(StringName fromNode, long fromPort, StringName toNode, long toPort) {
         if (CheckBoxFor(fromNode)?.Check is { } check) {
             var part = CheckBoxFor(toNode) != null ? CheckNodeBox.PartCombo : BoxFor(toNode)?.PartOfInput((int) toPort);
-            WireCheck(check, toNode, part);
+            if (string.IsNullOrEmpty(part)) EmitSignal(SignalName.EditRejected, "Conditions go into lines, options, cases and combinations.");
+            else WireCheck(check, toNode, part);
             return;
         }
         if (BoxFor(toNode) is { ArrivalPort: < 0 }) return;

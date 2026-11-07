@@ -40,27 +40,22 @@ public partial class CheckNodeBox : MissGraphBox {
         _check = check;
         Name = check.Id;
         CustomMinimumSize = new Vector2(220, 0);
-        AddThemeConstantOverride("separation", 2);
+        AddThemeConstantOverride("separation", 0);
         Theme = ZoomFonts.ThemeFor(this);
         Restyle(false);
 
-        var header = new HBoxContainer { Name = "Header", CustomMinimumSize = new Vector2(0, 20) };
-        var kind = new Label { Name = "Kind", Text = check is DialogueCombination ? "Combination" : "Condition", MouseFilter = MouseFilterEnum.Pass, SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        kind.AddThemeFontSizeOverride("font_size", 11);
-        kind.AddThemeColorOverride("font_color", new Color(1, 1, 1, 0.6f));
-        _value = new Label { Name = "Live", MouseFilter = MouseFilterEnum.Pass };
-        _value.AddThemeFontSizeOverride("font_size", 11);
-        header.AddChild(kind);
-        header.AddChild(_value);
-        AddChild(header);
-
+        // One row, like a line: what it checks, or for a combination how it joins; amber says it is a check.
         var row = new GraphRow();
         row.Build(check is DialogueCombination ? PartCombo : PartCheck, "");
         // A condition with a long summary would push the box wide; the whole of it is in the tooltip.
         row.GetNode<Label>("Line/Text").ClipText = true;
         row.GetNode<Label>("Line/Text").TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        row.CustomMinimumSize = new Vector2(0, 18);
         row.Connect(GraphRow.SignalName.Picked, new Callable(this, MethodName.OnRowPicked));
         AddChild(row);
+        _value = new Label { Name = "Live", MouseFilter = MouseFilterEnum.Pass };
+        _value.AddThemeFontSizeOverride("font_size", 11);
+        row.GetNode("Line").AddChild(_value);
 
         if (check is DialogueCombination) {
             _mode = new Button { Name = "Mode", Flat = true, FocusMode = FocusModeEnum.None, TooltipText = "Holds when all, one or none of what is wired into it holds" };
@@ -76,12 +71,12 @@ public partial class CheckNodeBox : MissGraphBox {
         var style = new StyleBoxFlat {
             BgColor = new Color("#2d2a24"),
             BorderColor = current ? GraphRow.Running : new Color("#5a4a26"),
-            ContentMarginLeft = 12,
-            ContentMarginRight = 12,
+            ContentMarginLeft = 10,
+            ContentMarginRight = 10,
             ContentMarginTop = 3,
-            ContentMarginBottom = 5,
+            ContentMarginBottom = 3,
         };
-        style.SetBorderWidthAll(2);
+        style.SetBorderWidthAll(1);
         style.SetCornerRadiusAll(4);
         var selected = (StyleBoxFlat) style.Duplicate();
         selected.BorderColor = new Color("#8ab4f8");
@@ -101,11 +96,10 @@ public partial class CheckNodeBox : MissGraphBox {
             case DialogueCombination combination:
                 _mode.Text = SpeakLabels.Mode(combination.Mode);
                 var problem = combination.InputIds.Count == 0 ? "nothing wired into it" : SpeakLabels.ChecksProblem(combination.InputIds, dialogue);
-                row.Show($"{combination.InputIds.Count}", problem, Selected);
+                row.Show($"{combination.InputIds.Count} wired in", problem, Selected);
                 break;
         }
-        SetSlot(0, false, StepBox.CheckPort, StepBox.CheckColor, false, StepBox.CheckPort, StepBox.CheckColor);
-        SetSlot(1, check is DialogueCombination, StepBox.CheckPort, StepBox.CheckColor, true, StepBox.CheckPort, StepBox.CheckColor);
+        SetSlot(0, check is DialogueCombination, StepBox.CheckPort, StepBox.CheckColor, true, StepBox.CheckPort, StepBox.CheckColor);
     }
 
     /// <summary>The input of a combination; -1 for a condition, which takes none.</summary>

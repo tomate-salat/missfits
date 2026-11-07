@@ -59,8 +59,9 @@ skipped. A choice has a **mode**:
 - *until all picked*: like *repeat*, but options picked are not offered again; with none left,
   the dialogue carries on below.
 
-**Checks** are boxes of their own, wired dashed into inputs on the left of what they decide on.
-A dashed wire never leads anywhere — it only hands a check over.
+**Checks** are boxes of their own, wired dashed into inputs on the left of what they decide on —
+a line takes them at its one input, where the wires that lead to it arrive too. A dashed wire never
+leads anywhere — it only hands a check over.
 
 | Wired into … | means |
 |---|---|
@@ -99,6 +100,10 @@ Texts may name blackboard entries in braces: `You have {gold} coins.`
   closing the stack; with an option or a case picked, it deletes that row.
 - **⚠** names what is wrong: a wire to a step that is gone, a case that is never taken, a
   repeating choice without a way out, a link to an entry that no longer exists.
+
+- **Compact.** A line, an entry, an action, an end or a check is a single row; its kind shows as
+  the stripe down its side (lines in purple with the speaker first, actions orange, checks amber).
+  Only a choice and a branch have a header, with *+* to add an option or a case.
 
 Every edit in the graph is one undo step. *Save* writes the dialogue; the dock title carries a `*`
 while it has unsaved edits, and *Revert* goes back to the file.

@@ -7,9 +7,10 @@ using Misscore.Editor;
 namespace Misspeak.Editor;
 
 /// <summary>
-/// One step of a dialogue in the graph. The header carries the step's kind and the input its wires
-/// arrive at; the rows below are what it says, runs or offers, each with the output its detour
-/// leaves by and, where checks decide, an input for them on the left.
+/// One step of a dialogue in the graph, kept small: a line, an entry, an action or an end is one
+/// row, with the input its wires arrive at on the left and the output its detour leaves by on the
+/// right; its kind shows as the stripe down its side. A choice or a branch has a header, which takes
+/// the wires, and a row per option or case, each with an input for checks and its own output.
 /// <para>
 /// Every row names its part (<see cref="GraphRow.Kind"/> and <see cref="GraphRow.Id"/>): <c>wire</c>
 /// for the detour of an entry, line or action, <c>option</c> and <c>case</c> by id, <c>else</c>;
@@ -83,45 +84,64 @@ public partial class StepBox : MissGraphBox {
     /// <summary>Whether a running game last reported the dialogue to be at this step.</summary>
     public bool IsCurrent { get; private set; }
 
+    /// <summary>Whether the step has a header: a choice or a branch, which have rows below it. Every other step is one row.</summary>
+    public static bool HasHeader(DialogueStep step) => step is DialogueChoice or DialogueBranch;
+
+    /// <summary>The one row of an end or a leave.</summary>
+    public const string PartEnd = "end";
+
     Label _kind;
-    Label _detail;
+    Label _speaker;
     Label _warning;
     Button _mode;
+
+    /// <summary>Who says a line, as the box shows it — or null for a box that is no line.</summary>
+    public string SpeakerText => _speaker?.Text;
 
     public void Bind(DialogueStep step) {
         _step = step;
         Name = step.Id;
-        CustomMinimumSize = new Vector2(230, 0);
-        AddThemeConstantOverride("separation", 2);
+        CustomMinimumSize = new Vector2(200, 0);
+        AddThemeConstantOverride("separation", 1);
         Theme = ZoomFonts.ThemeFor(this);
         Restyle();
 
-        var header = new HBoxContainer { Name = "Header", CustomMinimumSize = new Vector2(0, 22) };
-        header.AddThemeConstantOverride("separation", 6);
-        _kind = new Label { Name = "Kind", MouseFilter = MouseFilterEnum.Pass };
-        _kind.AddThemeFontSizeOverride("font_size", 11);
-        _kind.AddThemeColorOverride("font_color", new Color(1, 1, 1, 0.6f));
-        _detail = new Label { Name = "Detail", SizeFlagsHorizontal = SizeFlags.ExpandFill, HorizontalAlignment = HorizontalAlignment.Right, MouseFilter = MouseFilterEnum.Pass, ClipText = true };
-        if (BlackboardStyles.BoldFont() is { } bold) _detail.AddThemeFontOverride("font", ZoomFonts.Sharp(bold));
-        _warning = new Label { Name = "Warning", MouseFilter = MouseFilterEnum.Pass };
-        _warning.AddThemeColorOverride("font_color", new Color("#ffd24a"));
-        header.AddChild(_kind);
-        header.AddChild(_detail);
-        if (step is DialogueChoice) {
-            _mode = new Button { Name = "Mode", Flat = true, FocusMode = FocusModeEnum.None, TooltipText = "What happens once the detour of the option picked is through: go on below, offer the choice again, or offer it again without what was picked" };
-            _mode.AddThemeFontSizeOverride("font_size", 11);
-            _mode.Connect(BaseButton.SignalName.Pressed, new Callable(this, MethodName.OnModePressed));
-            header.AddChild(_mode);
+        if (HasHeader(step)) {
+            var header = new HBoxContainer { Name = "Header", CustomMinimumSize = new Vector2(0, 18) };
+            header.AddThemeConstantOverride("separation", 4);
+            _kind = new Label { Name = "Kind", MouseFilter = MouseFilterEnum.Pass, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            _kind.AddThemeFontSizeOverride("font_size", 11);
+            _kind.AddThemeColorOverride("font_color", new Color(1, 1, 1, 0.6f));
+            header.AddChild(_kind);
+            if (step is DialogueChoice) {
+                _mode = SmallButton("Mode", "What happens once the detour of the option picked is through: go on below, offer the choice again, or offer it again without what was picked");
+                _mode.Connect(BaseButton.SignalName.Pressed, new Callable(this, MethodName.OnModePressed));
+                header.AddChild(_mode);
+            }
+            _warning = new Label { Name = "Warning", MouseFilter = MouseFilterEnum.Pass };
+            _warning.AddThemeColorOverride("font_color", new Color("#ffd24a"));
+            header.AddChild(_warning);
+            var add = SmallButton("Add", step is DialogueChoice ? "Add an option" : "Add a case");
+            add.Text = "+";
+            add.Connect(BaseButton.SignalName.Pressed, new Callable(this, MethodName.OnAddPressed));
+            header.AddChild(add);
+            AddChild(header);
         }
-        header.AddChild(_warning);
-        AddChild(header);
 
         switch (step) {
             case DialogueEntry:
                 AddRow(PartWire, "");
                 break;
             case DialogueLine:
-                AddRow(PartText, "");
+                var text = AddRow(PartText, "");
+                // Who says it leads the row, in the colour of lines; a double-click on it changes them.
+                _speaker = new Label { Name = "Speaker", MouseFilter = MouseFilterEnum.Ignore };
+                _speaker.AddThemeFontSizeOverride("font_size", 12);
+                _speaker.AddThemeColorOverride("font_color", KindColor(step).Lightened(0.35f));
+                if (BlackboardStyles.BoldFont() is { } bold) _speaker.AddThemeFontOverride("font", ZoomFonts.Sharp(bold));
+                text.GetNode("Line").AddChild(_speaker);
+                text.GetNode("Line").MoveChild(_speaker, 0);
+                text.Connect(Control.SignalName.GuiInput, new Callable(this, MethodName.OnLineInput));
                 break;
             case DialogueAction:
                 AddRow(PartAction, "");
@@ -130,14 +150,15 @@ public partial class StepBox : MissGraphBox {
                 foreach (var option in choice.Options) {
                     if (option != null) AddRow(PartOption, option.Id);
                 }
-                AddRow(PartAdd, "", "+ option");
                 break;
             case DialogueBranch branch:
                 foreach (var @case in branch.Cases) {
                     if (@case != null) AddRow(PartCase, @case.Id);
                 }
                 AddRow(PartElse, "");
-                AddRow(PartAdd, "", "+ case");
+                break;
+            default:
+                AddRow(PartEnd, "");
                 break;
         }
 
@@ -145,14 +166,26 @@ public partial class StepBox : MissGraphBox {
         HideTitlebar();
     }
 
-    void AddRow(string kind, string id, string text = "") {
+    static Button SmallButton(string name, string tooltip) {
+        var button = new Button { Name = name, Flat = true, FocusMode = FocusModeEnum.None, TooltipText = tooltip };
+        button.AddThemeFontSizeOverride("font_size", 11);
+        foreach (var state in new[] { "normal", "hover", "pressed", "focus" }) {
+            var style = new StyleBoxFlat { BgColor = new Color(1, 1, 1, state == "hover" ? 0.1f : 0.04f), ContentMarginLeft = 5, ContentMarginRight = 5 };
+            style.SetCornerRadiusAll(3);
+            button.AddThemeStyleboxOverride(state, style);
+        }
+        return button;
+    }
+
+    GraphRow AddRow(string kind, string id) {
         var row = new GraphRow();
         row.Build(kind, id, 0);
+        row.CustomMinimumSize = new Vector2(0, 18);
         row.Connect(GraphRow.SignalName.Picked, new Callable(this, MethodName.OnRowPicked));
         row.Connect(GraphRow.SignalName.MenuRequested, new Callable(this, MethodName.OnRowMenu));
         row.Connect(GraphRow.SignalName.Activated, new Callable(this, MethodName.OnRowActivated));
         AddChild(row);
-        if (text != "") row.Show(text, "", false);
+        return row;
     }
 
     public GraphRow Row(string kind, string id = "") => GetChildren().OfType<GraphRow>().FirstOrDefault(r => r.Kind == kind && r.Id == (id ?? ""));
@@ -176,14 +209,14 @@ public partial class StepBox : MissGraphBox {
         var style = new StyleBoxFlat {
             BgColor = selected ? new Color("#31353c") : new Color("#2a2d32"),
             BorderColor = IsCurrent ? GraphRow.Running : selected ? SelectedEdge : Edge,
-            ContentMarginLeft = 12,
-            ContentMarginRight = 12,
-            ContentMarginTop = 4,
-            ContentMarginBottom = 6,
+            ContentMarginLeft = 10,
+            ContentMarginRight = 10,
+            ContentMarginTop = 3,
+            ContentMarginBottom = 3,
         };
-        style.SetBorderWidthAll(2);
+        style.SetBorderWidthAll(1);
         // The kind shows as a stripe down the left.
-        style.BorderWidthLeft = 5;
+        style.BorderWidthLeft = 4;
         style.SetCornerRadiusAll(4);
         // Where boxes of a stack meet, they meet square, so the stack reads as one.
         if (_joinedAbove) style.CornerRadiusTopLeft = style.CornerRadiusTopRight = 0;
@@ -194,7 +227,7 @@ public partial class StepBox : MissGraphBox {
     public override void _Draw() {
         base._Draw();
         // The stripe in the kind's colour, over the left edge of the outline.
-        if (Step is { } step) DrawRect(new Rect2(0, 2, 5, Size.Y - 4), KindColor(step));
+        if (Step is { } step) DrawRect(new Rect2(0, 1, 4, Size.Y - 2), KindColor(step));
     }
 
     // ---- reading ---------------------------------------------------------------------------
@@ -205,48 +238,46 @@ public partial class StepBox : MissGraphBox {
         if (step == null) return;
 
         FlattenTitlebar();
-        var start = dialogue?.StartEntry == step;
-        (_kind.Text, _detail.Text) = step switch {
-            DialogueEntry entry => (start ? "Entry ▶" : "Entry", string.IsNullOrEmpty(entry.Name) ? "(unnamed)" : entry.Name),
-            DialogueLine line => ("Line", SpeakLabels.Speaker(line)),
-            DialogueAction => ("Action", ""),
-            DialogueChoice => ("Choice", ""),
-            DialogueBranch => ("Branch", ""),
-            DialogueEnd => ("■ End", ""),
-            DialogueLeave => ("⏏ Leave choice", ""),
-            _ => (step.GetType().Name, ""),
-        };
-        Title = _kind.Text;
-        _detail.TooltipText = step is DialogueLine ? "Double-click to type who says it" : step is DialogueEntry ? "Double-click to rename" : "";
+        if (_kind != null) _kind.Text = step is DialogueChoice ? "Choice" : "Branch";
+        Title = step.GetType().Name;
         if (_mode != null && step is DialogueChoice choice) _mode.Text = SpeakLabels.Mode(choice.Mode);
+        if (_speaker != null && step is DialogueLine said) _speaker.Text = SpeakLabels.Speaker(said);
 
         var problem = step switch {
             DialogueChoice c when dialogue?.IsTrapped(c) == true => "repeats, and no end or leave can be reached from its options",
             DialogueChoice c when !c.Options.Any(o => o != null) => "has no options",
-            DialogueEntry when dialogue != null && dialogue.Entries.Count(e => e.Name == ((DialogueEntry) step).Name) > 1 => "another entry has the same name",
             _ => "",
         };
-        _warning.Text = problem == "" ? "" : "⚠";
-        _warning.TooltipText = problem;
+        if (_warning != null) {
+            _warning.Text = problem == "" ? "" : "⚠";
+            _warning.TooltipText = problem;
+        }
 
-        // Slots follow the children: the header takes the wires that arrive, rows send them on.
-        var arrives = step is not DialogueEntry;
-        SetSlot(0, arrives, FlowPort, FlowColor, false, FlowPort, FlowColor);
-        for (var slot = 1; slot < GetChildCount(); slot++) {
+        // Slots follow the children. A header takes the wires that arrive; a step of one row takes
+        // them on that row. Rows send detours on to the right; options and cases take checks on the left.
+        var first = 0;
+        if (HasHeader(step)) {
+            SetSlot(0, true, FlowPort, FlowColor, false, FlowPort, FlowColor);
+            first = 1;
+        }
+        for (var slot = first; slot < GetChildCount(); slot++) {
             if (GetChild(slot) is not GraphRow row) continue;
             var (text, warning, checks, leaves) = Read(row, step, dialogue);
             row.Show(text, warning, IsPicked(row));
-            SetSlot(slot, checks, CheckPort, CheckColor, leaves, FlowPort, FlowColor);
+            if (slot == 0) SetSlot(0, step is not DialogueEntry, FlowPort, FlowColor, leaves, FlowPort, FlowColor);
+            else SetSlot(slot, checks, CheckPort, CheckColor, leaves, FlowPort, FlowColor);
         }
     }
 
     (string Text, string Warning, bool Checks, bool Leaves) Read(GraphRow row, DialogueStep step, Dialogue dialogue) {
         switch (row.Kind) {
-            case PartWire:
-                return ("start", SpeakLabels.WireProblem(step.Wire, dialogue), false, true);
+            case PartWire when step is DialogueEntry entry:
+                var name = string.IsNullOrEmpty(entry.Name) ? "(unnamed)" : entry.Name;
+                var twice = dialogue != null && dialogue.Entries.Count(e => e.Name == entry.Name) > 1 ? "another entry has the same name" : "";
+                return ($"{(dialogue?.StartEntry == entry ? "▶" : "▷")} {name}", Join(twice, SpeakLabels.WireProblem(entry.Wire, dialogue)), false, true);
             case PartText when step is DialogueLine line:
                 var gate = line.ConditionIds.Count == 0 ? "" : $"   if {SpeakLabels.Checks(line.ConditionIds, dialogue)}";
-                return (SpeakLabels.Says(line, dialogue) + gate, Join(SpeakLabels.WireProblem(line.Wire, dialogue), SpeakLabels.ChecksProblem(line.ConditionIds, dialogue)), true, true);
+                return (SpeakLabels.Says(line, dialogue) + gate, Join(SpeakLabels.WireProblem(line.Wire, dialogue), SpeakLabels.ChecksProblem(line.ConditionIds, dialogue)), false, true);
             case PartAction when step is DialogueAction action:
                 return ($"▸ {SpeakLabels.Runs(action.Action)}", Join(SpeakLabels.Problem(action.Action, dialogue), SpeakLabels.WireProblem(action.Wire, dialogue)), false, true);
             case PartOption when step is DialogueChoice choice && choice.FindOption(row.Id) is { } option:
@@ -258,8 +289,8 @@ public partial class StepBox : MissGraphBox {
                 return (when, Join(never, SpeakLabels.WireProblem(@case.Wire, dialogue), SpeakLabels.ChecksProblem(@case.ConditionIds, dialogue)), true, true);
             case PartElse when step is DialogueBranch branch:
                 return ("otherwise", SpeakLabels.WireProblem(branch.ElseWire, dialogue), false, true);
-            case PartAdd:
-                return (row.Text, "", false, false);
+            case PartEnd:
+                return (step is DialogueEnd ? "■ End" : "⏏ Leave choice", "", false, false);
             default:
                 return (row.Text, "", false, false);
         }
@@ -289,8 +320,12 @@ public partial class StepBox : MissGraphBox {
         return null;
     }
 
-    /// <summary>The check input of a part — <c>text</c>, <c>option:id</c>, <c>case:id</c> — or -1.</summary>
+    /// <summary>
+    /// The input a part takes checks at — <c>text</c>, <c>option:id</c>, <c>case:id</c> — or -1. A
+    /// line takes them at the one input it has, where the wires that lead to it arrive as well.
+    /// </summary>
     public int CheckPortOf(string part) {
+        if (Step is DialogueLine) return part == PartText ? ArrivalPort : -1;
         var port = 0;
         for (var slot = 0; slot < GetChildCount(); slot++) {
             if (!IsSlotEnabledLeft(slot)) continue;
@@ -300,8 +335,9 @@ public partial class StepBox : MissGraphBox {
         return -1;
     }
 
-    /// <summary>The part an input port belongs to: empty for the header, where wires arrive.</summary>
+    /// <summary>The part an input port takes checks for: <c>text</c> at a line's one input, empty where only wires arrive.</summary>
     public string PartOfInput(int port) {
+        if (Step is DialogueLine) return port == ArrivalPort ? PartText : null;
         for (var slot = 0; slot < GetChildCount(); slot++) {
             if (!IsSlotEnabledLeft(slot)) continue;
             if (port-- == 0) return slot == 0 ? "" : PartOf(slot);
@@ -310,7 +346,7 @@ public partial class StepBox : MissGraphBox {
     }
 
     /// <summary>The input port wires arrive at, or -1 for an entry, which has none.</summary>
-    public int ArrivalPort => IsSlotEnabledLeft(0) ? 0 : -1;
+    public int ArrivalPort => GetChildCount() > 0 && IsSlotEnabledLeft(0) ? 0 : -1;
 
     string PartOf(int slot) => GetChild(slot) is GraphRow row ? PartName(row.Kind, row.Id) : "";
 
@@ -332,31 +368,34 @@ public partial class StepBox : MissGraphBox {
 
     void OnDeselected() => ShowPicked("", "");
 
-    void OnRowPicked(string kind, string id) {
-        // The last row of a choice or a branch adds another option or case.
-        if (kind == PartAdd) EmitSignal(SignalName.PartActivated, Name, PartAdd, "");
-        else EmitSignal(SignalName.PartPicked, Name, kind, id);
-    }
+    void OnRowPicked(string kind, string id) => EmitSignal(SignalName.PartPicked, Name, kind, id);
 
     void OnRowMenu(string kind, string id, Vector2 screenPosition) => EmitSignal(SignalName.PartMenuRequested, Name, kind, id, screenPosition);
 
-    void OnRowActivated(string kind, string id) => EmitSignal(SignalName.PartActivated, Name, kind, id);
+    void OnRowActivated(string kind, string id) {
+        // An entry's row is its name.
+        if (kind == PartWire && Step is DialogueEntry) kind = PartTitle;
+        EmitSignal(SignalName.PartActivated, Name, kind, id);
+    }
 
     void OnModePressed() => EmitSignal(SignalName.ModeCycled, Name);
+
+    void OnAddPressed() => EmitSignal(SignalName.PartActivated, Name, PartAdd, "");
+
+    /// <summary>A double-click on who says a line types them; anywhere else on the row, the text.</summary>
+    public void OnLineInput(InputEvent @event) {
+        if (@event is not InputEventMouseButton { Pressed: true, DoubleClick: true, ButtonIndex: MouseButton.Left } click || _speaker == null) return;
+        if (Row(PartText) is not { } row || !_speaker.GetGlobalRect().Grow(2).HasPoint(row.GetGlobalTransform() * click.Position)) return;
+        GetViewport()?.SetInputAsHandled();
+        EmitSignal(SignalName.PartActivated, Name, PartSpeaker, "");
+    }
 
     public override void _GuiInput(InputEvent @event) {
         if (@event is not InputEventMouseButton { Pressed: true } click) return;
 
         if (click.ButtonIndex == MouseButton.Left) {
-            var onDetail = _detail.GetGlobalRect().HasPoint(GetGlobalTransform() * click.Position);
-            if (click.DoubleClick && onDetail) {
-                var part = Step switch { DialogueLine => PartSpeaker, DialogueEntry => PartTitle, _ => "" };
-                if (part != "") EmitSignal(SignalName.PartActivated, Name, part, "");
-            }
-            else if (PickedKind != "") {
-                // A click on the box that is not on a row goes back to the step itself.
-                EmitSignal(SignalName.PartPicked, Name, "", "");
-            }
+            // A click on the box that is not on a row goes back to the step itself.
+            if (PickedKind != "") EmitSignal(SignalName.PartPicked, Name, "", "");
         }
         else if (click.ButtonIndex == MouseButton.Right) {
             EmitSignal(SignalName.MenuRequested, Name, GetScreenPosition() + click.Position);
@@ -400,7 +439,7 @@ public partial class StepBox : MissGraphBox {
     /// </summary>
     public void BeginTyping(string kind, string id, string text, bool multiline) {
         EndTyping(keep: false);
-        Control host = kind is PartSpeaker or PartTitle ? _detail : Row(kind, id);
+        Control host = kind switch { PartSpeaker => _speaker, PartTitle => Row(PartWire), _ => Row(kind, id) };
         if (host == null) return;
 
         _typingKind = kind;
@@ -473,7 +512,7 @@ public partial class StepBox : MissGraphBox {
             _ => "",
         };
         if (field.GetParent() is GraphRow row) row.GetNode<Control>("Line").Visible = true;
-        else if (_typingKind is PartSpeaker or PartTitle) _detail.Visible = true;
+        else if (_typingKind == PartSpeaker && _speaker != null) _speaker.Visible = true;
         field.QueueFree();
         if (field.IsInsideTree()) field.GetParent().RemoveChild(field);
 

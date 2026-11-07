@@ -23,10 +23,10 @@ namespace Misspeak.Legacy;
 /// </summary>
 public static class LegacyUpgrade {
     const float Column = 320;
-    const float Row = 60;
+    const float Row = 32;
 
     /// <summary>Sections were small boxes; a stack of steps, with its conditions beside it, takes much more room.</summary>
-    static readonly Vector2 Spread = new(2.6f, 2.2f);
+    static readonly Vector2 Spread = new(2f, 1.4f);
 
     static Vector2 Place(LegacyDialogueSection section) => section.GraphPosition * Spread;
 

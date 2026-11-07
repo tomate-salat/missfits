@@ -93,8 +93,10 @@ public partial class SpeakEditorSelfTest : Node {
 
     void BoxesRowsAndWiresExist() {
         Check("every step and check has a box", _dialogue.Steps.All(s => _graph.BoxFor(s.Id) != null) && _graph.CheckBoxFor(_gold.Id) != null);
-        Check("a box says what kind of step it is", Header(_entry) == "Entry ▶" && Header(_welcome) == "Line" && Header(_choice) == "Choice");
-        Check("an entry shows its name, a line who speaks it", Detail(_entry) == "Smith" && Detail(_welcome) == "Smith");
+        Check("a choice has a header saying what it is", Header(_choice) == "Choice");
+        Check("a line, an entry or an action is one row, without a header",
+            _graph.BoxFor(_welcome.Id).GetNodeOrNull("Header") == null && _graph.BoxFor(_welcome.Id).GetChildren().OfType<GraphRow>().Count() == 1);
+        Check("an entry shows its name, marked as the start; a line who speaks it", Row(_entry, StepBox.PartWire).Text == "▶ Smith" && Speaker(_welcome) == "Smith");
         Check("a line shows what it says", Row(_welcome, StepBox.PartText).Text == "Welcome.");
         Check("a long line is cut short", Row(_blade, StepBox.PartText).Text.EndsWith("…"));
         Check("an option shows its text and its conditions", Row(_choice, StepBox.PartOption, _buy.Id).Text.StartsWith("“A sword.”") && Row(_choice, StepBox.PartOption, _buy.Id).Text.Contains("if SpeakProbeCondition"));
@@ -177,7 +179,7 @@ public partial class SpeakEditorSelfTest : Node {
         box.EndTyping(keep: true);
         await Settle();
         var guard = _welcome.SpokenBy;
-        Check("a new name makes a speaker of that name", guard is { Name: "Guard" } && guard != _smith && Detail(_welcome) == "Guard");
+        Check("a new name makes a speaker of that name", guard is { Name: "Guard" } && guard != _smith && Speaker(_welcome) == "Guard");
         box = _graph.BoxFor(_welcome.Id);
         _graph.BeginTyping(box, StepBox.PartSpeaker, "");
         ((LineEdit) box.Typing).Text = "Smith";
@@ -197,7 +199,7 @@ public partial class SpeakEditorSelfTest : Node {
         ((LineEdit) entry.Typing).Text = "Forge";
         entry.EndTyping(keep: true);
         await Settle();
-        Check("and an entry's name in its header", _entry.Name == "Forge" && Detail(_entry) == "Forge");
+        Check("and an entry's name in its header", _entry.Name == "Forge" && Row(_entry, StepBox.PartWire).Text == "▶ Forge");
 
         choice = _graph.BoxFor(_choice.Id);
         _graph.BeginTyping(choice, StepBox.PartOption, _nothing.Id);
@@ -273,6 +275,17 @@ public partial class SpeakEditorSelfTest : Node {
         _graph.CutCheck(wire);
         await Settle();
         Check("a dashed wire can be deleted on its own", _nothing.ConditionIds.Count == 0 && _buy.ConditionIds.Contains(_gold.Id));
+
+        var welcome = _graph.BoxFor(_welcome.Id);
+        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, _gold.Id, 0, welcome.Name, welcome.ArrivalPort);
+        await Settle();
+        Check("a line takes checks at its one input", _welcome.ConditionIds.SequenceEqual([_gold.Id])
+                                                    && _graph.Dashed.Wires.Contains(new DashedWire(_gold.Id, 0, _welcome.Id, 0)));
+        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, _gold.Id, 0, _choice.Id, 0);
+        await Settle();
+        Check("a choice's header takes none", !_graph.Dashed.Wires.Any(w => w.To == _choice.Id && w.ToPort == 0));
+        _graph.UnwireChecks(_welcome.Id, StepBox.PartText);
+        await Settle();
         _graph.DeleteBoxes([all.Id, any.Id]);
         await Settle();
     }
@@ -514,7 +527,7 @@ public partial class SpeakEditorSelfTest : Node {
 
     string Header(DialogueStep step) => _graph.BoxFor(step.Id)?.GetNodeOrNull<Label>("Header/Kind")?.Text;
 
-    string Detail(DialogueStep step) => _graph.BoxFor(step.Id)?.GetNodeOrNull<Label>("Header/Detail")?.Text;
+    string Speaker(DialogueStep step) => _graph.BoxFor(step.Id)?.SpeakerText;
 
     GraphRow Row(DialogueStep step, string kind, string id = "") => _graph.BoxFor(step.Id)?.Row(kind, id);
 
