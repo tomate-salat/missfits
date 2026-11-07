@@ -86,7 +86,7 @@ public partial class DialogueRunner : MissRunner {
 
         Instance = DialogueInstance.Create(Dialogue);
         if (Instance == null) {
-            if (Dialogue != null) GD.PushWarning($"misspeak: {Name} has a dialogue without sections.");
+            if (Dialogue != null) GD.PushWarning($"misspeak: {Name} has a dialogue without an entry to start at.");
             return;
         }
         MisspeakDebug.Register(this);
@@ -127,29 +127,28 @@ public partial class DialogueRunner : MissRunner {
     // signal gives, plus what the connection binds. Hence a Start without any, and StartAt.
 
     /// <summary>
-    /// Starts the runner's <see cref="Dialogue"/> from its start section. One that is under way is
+    /// Starts the runner's <see cref="Dialogue"/> from its start entry. One that is under way is
     /// cancelled first. False when there is nothing to start.
     /// </summary>
     public bool Start() => StartDialogue(null);
 
-    /// <summary>As <see cref="Start"/>, from the section of that name. False when there is none.</summary>
-    public bool StartAt(string section) => StartDialogue(null, section);
+    /// <summary>As <see cref="Start"/>, from the entry of that name. False when there is none.</summary>
+    public bool StartAt(string entry) => StartDialogue(null, entry);
 
     /// <summary>
     /// Starts a dialogue: the given one, which then becomes <see cref="Dialogue"/>, or the one the
     /// runner already has. One that is under way is cancelled first. False when there is nothing to
     /// start.
     /// </summary>
-    /// <param name="section">Name of the section to start at, instead of the dialogue's start section.</param>
-    public bool StartDialogue(Dialogue dialogue, string section = "") {
+    /// <param name="entry">Name of the entry to start at, instead of the dialogue's start entry.</param>
+    public bool StartDialogue(Dialogue dialogue, string entry = "") {
         if (dialogue != null && !ReferenceEquals(dialogue, Dialogue)) {
             Dialogue = dialogue;
             Blackboard.Declare(dialogue.Blackboard);
             Rebuild();
         }
         if (Instance == null) return false;
-        if (string.IsNullOrEmpty(section)) return Instance.Start(Context(0));
-        return Dialogue.FindSectionByName(section) is { } named && Instance.Start(Context(0), named.Id);
+        return Instance.Start(Context(0), entry);
     }
 
     /// <summary>The language changed: what is on show is said again, in the new one.</summary>

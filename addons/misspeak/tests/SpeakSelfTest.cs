@@ -3,6 +3,7 @@ using System.Linq;
 using Godot;
 using Misscore;
 using Misspeak;
+using Misspeak.Legacy;
 using Misspeak.Tests;
 
 /// <summary>
@@ -26,19 +27,25 @@ public partial class SpeakSelfTest : Node {
     int _checks;
 
     public override void _Ready() {
-        // lines
-        TheLinesOfASectionAreShownOneAfterTheOther();
-        ASectionWithoutOptionsEndsTheDialogue();
-        ActionsRunBeforeTheTextIsShown();
-        ALineIsSkippedUnlessItsConditionsHold();
+        // stacks
+        AStackIsSpokenTopToBottom();
+        RunningOutEndsTheDialogue();
+        ActionsRunInTheirTurn();
+        ALineIsSkippedUnlessItsChecksHold();
         TextsAreFilledFromTheBlackboard();
 
-        // options
-        ChoicesAreOfferedWithTheLastLine();
-        ChoicesAreOfferedWhileTheirConditionsHold();
-        WithoutAChoiceTheDialogueCarriesOnByItself();
-        ASectionWhereNothingIsSaidIsABranch();
-        AnOptionCanLeadBackToTheLastChoice();
+        // detours
+        AWireIsADetourThatComesBack();
+        ABranchIsAnIfInTheStack();
+        AnEndEndsEverything();
+        CirclesThatNeverWaitEnd();
+
+        // choices
+        ChoicesComeWithTheLineAbove();
+        ChoicesAreOfferedWhileTheirChecksHold();
+        ChecksCombine();
+        AChoiceCanRepeat();
+        AChoiceCanRepeatUntilAllArePicked();
 
         // control
         CancellingEndsTheDialogue();
@@ -61,10 +68,12 @@ public partial class SpeakSelfTest : Node {
         // live debugging
         TheDebugStreamSendsWhereADialogueIs();
 
-        // instance isolation and serialisation
+        // instance isolation, serialisation, older files
         TwoRunnersOfOneDialogueAreIndependent();
         ADialogueSurvivesSavingAndLoading();
         AnOlderDialogueGetsSpeakerResources();
+        SectionsBecomeStacksThatRunAsBefore();
+        TheDemoDialogueStillPlays();
         ProblemsAreReported();
 
         foreach (var failure in _failures) GD.PrintErr($"FAIL  {failure}");
@@ -76,14 +85,16 @@ public partial class SpeakSelfTest : Node {
         GetTree().Quit(_failures.Count == 0 ? 0 : 1);
     }
 
-    // ---- lines -------------------------------------------------------------------------------
+    // ---- stacks ------------------------------------------------------------------------------
 
-    void TheLinesOfASectionAreShownOneAfterTheOther() {
-        var gate = Section("Gate", Line("Guard", "Halt."), Line("Guard", "State your business."), Line("You", "Just passing."));
-        var talk = new Talk(this, Dialogue(gate));
+    void AStackIsSpokenTopToBottom() {
+        var d = new Dialogue();
+        var lines = new[] { Line("Guard", "Halt."), Line("Guard", "State your business."), Line("You", "Just passing.") };
+        Stack(d, [Enter("Gate"), .. lines]);
+        var talk = new Talk(this, d);
 
         Check("nothing is said before a dialogue is started", !talk.Runner.IsActive && talk.Runner.Waiting == DialogueWait.Nothing);
-        Check("a dialogue starts", talk.Runner.Start() && talk.Runner.IsActive);
+        Check("a dialogue starts at its entry", talk.Runner.Start() && talk.Runner.IsActive);
         Check("its first line is shown at once, with who says it",
             talk.Log.SequenceEqual(["started", "Guard: Halt."]) && talk.Runner.Speaker == "Guard" && talk.Runner.Text == "Halt.");
         Check("along with the speaker's resource, for more than the name", talk.Runner.SpeakerInfo == Who("Guard"));
@@ -92,18 +103,19 @@ public partial class SpeakSelfTest : Node {
         talk.Runner.Tick(Step);
         Check("ticking does not move it on", talk.Log.Count == 2 && talk.Runner.Status == MissStatus.Running);
 
-        Check("carrying on shows the section's next line", talk.Runner.Advance() && talk.Log.Last() == "Guard: State your business.");
-        Check("and the one after that, without leaving the section",
-            talk.Runner.Advance() && talk.Log.Last() == "You: Just passing." && talk.Runner.Instance.Current == gate);
+        Check("carrying on shows the line below", talk.Runner.Advance() && talk.Log.Last() == "Guard: State your business.");
+        Check("and the one below that", talk.Runner.Advance() && talk.Log.Last() == "You: Just passing." && talk.Runner.Instance.Current == lines[2]);
         Check("there is nothing to choose where no choice is offered", !talk.Runner.Choose(0));
         talk.Free();
     }
 
-    void ASectionWithoutOptionsEndsTheDialogue() {
-        var talk = new Talk(this, Dialogue(Section("End", Line("", "Bye."))));
+    void RunningOutEndsTheDialogue() {
+        var d = new Dialogue();
+        Stack(d, Enter("End"), Line("", "Bye."));
+        var talk = new Talk(this, d);
         talk.Runner.Start();
 
-        Check("after the last line of a section that leads nowhere, the dialogue is over",
+        Check("after the last line, with nowhere to go back to, the dialogue is over",
             talk.Runner.Advance() && !talk.Runner.IsActive && talk.Log.Last() == "finished");
         Check("with nothing left on show", talk.Runner.Text == "" && talk.Runner.Choices.Length == 0 && talk.Runner.Waiting == DialogueWait.Nothing);
         Check("and nothing to carry on with", !talk.Runner.Advance());
@@ -111,23 +123,25 @@ public partial class SpeakSelfTest : Node {
         Check("a runner with nothing left to say reports success", talk.Runner.Status == MissStatus.Success);
 
         Check("it can be started again", talk.Runner.Start() && talk.Runner.Text == "Bye.");
-        Check("a dialogue without sections cannot be played", DialogueInstance.Create(new Dialogue()) == null);
+        var noEntry = new Dialogue();
+        Stack(noEntry, Line("", "Lost."));
+        Check("a dialogue without an entry cannot be played", DialogueInstance.Create(noEntry) == null);
         talk.Free();
     }
 
-    void ActionsRunBeforeTheTextIsShown() {
+    void ActionsRunInTheirTurn() {
         var first = new SpeakProbeAction { RunningTicks = 2 };
         var second = new SpeakProbeAction { Result = MissStatus.Failure };
         var silent = new SpeakProbeAction();
-        var line = Line("", "Done.", first, second);
-        var quiet = Line("", "", silent);
-        var talk = new Talk(this, Dialogue(Section("Work", line, quiet, Line("", "After."))));
+        var d = new Dialogue();
+        var steps = Stack(d, Enter("Work"), Act(first), Act(second), Line("", "Done."), Act(silent), Line("", "After."));
+        var talk = new Talk(this, d);
 
         talk.Runner.Start();
-        var running = talk.Runner.Instance.ActionsOf(line)[0] as SpeakProbeAction;
-        var after = talk.Runner.Instance.ActionsOf(line)[1] as SpeakProbeAction;
-        Check("a line runs copies of its actions", running != null && !ReferenceEquals(running, first) && first.Ticks == 0);
-        Check("while an action runs, the line is not shown yet",
+        var running = talk.Runner.Instance.ActionOf((DialogueAction) steps[1]) as SpeakProbeAction;
+        var after = talk.Runner.Instance.ActionOf((DialogueAction) steps[2]) as SpeakProbeAction;
+        Check("an action step runs a copy of its action", running != null && !ReferenceEquals(running, first) && first.Ticks == 0);
+        Check("while an action runs, the line below waits",
             talk.Runner.Waiting == DialogueWait.Actions && talk.Log.SequenceEqual(["started"]) && running.Ticks == 1);
         Check("and the player cannot carry on", !talk.Runner.Advance());
 
@@ -135,33 +149,36 @@ public partial class SpeakSelfTest : Node {
         Check("a running action is resumed, not restarted", running.BeforeRuns == 1 && running.Ticks == 2 && after.Ticks == 0);
         talk.Runner.Tick(Step);
         Check("actions run one after the other, each to its end", running.AfterRuns == 1 && after.Ticks == 1 && after.AfterRuns == 1);
-        Check("the text follows once they are through, whatever they returned", talk.Log.Last() == "Done." && talk.Runner.Waiting == DialogueWait.Advance);
+        Check("the line follows once they are through, whatever they returned", talk.Log.Last() == "Done." && talk.Runner.Waiting == DialogueWait.Advance);
 
         talk.Runner.Tick(Step);
-        Check("and they do not run again while the line is shown", running.Ticks == 3 && after.Ticks == 1);
+        Check("and they do not run again while it is shown", running.Ticks == 3 && after.Ticks == 1);
 
-        var quietly = talk.Runner.Instance.ActionsOf(quiet)[0] as SpeakProbeAction;
-        Check("the actions of a later line wait for their turn", quietly.Ticks == 0);
+        var quietly = talk.Runner.Instance.ActionOf((DialogueAction) steps[4]) as SpeakProbeAction;
+        Check("an action further down waits for its turn", quietly.Ticks == 0);
         talk.Runner.Advance();
-        Check("a line without text just runs its actions and makes way for the next", quietly.Ticks == 1 && talk.Runner.Text == "After.");
+        Check("and runs when it comes", quietly.Ticks == 1 && talk.Runner.Text == "After.");
         talk.Free();
     }
 
-    void ALineIsSkippedUnlessItsConditionsHold() {
+    void ALineIsSkippedUnlessItsChecksHold() {
         var met = Entry("met", Variant.Type.Int, 0);
+        var d = new Dialogue();
+        d.Blackboard.Add(met);
         var again = Line("Smith", "You again.");
-        again.Conditions.Add(Needs(met, 1));
+        Needs(d, again.ConditionIds, met, 1);
+        var hidden = Line("Smith", "Never.");
+        Needs(d, hidden.ConditionIds, met, 99);
         var skipped = new SpeakProbeAction();
-        var hidden = Line("Smith", "Never.", skipped);
-        hidden.Conditions.Add(Needs(met, 99));
-        var dialogue = Dialogue(Section("Hello", again, Line("Smith", "Welcome."), hidden));
-        dialogue.Blackboard.Add(met);
-        var talk = new Talk(this, dialogue);
+        var aside = Stack(d, Act(skipped));
+        hidden.Wire = aside[0].Id;
+        Stack(d, Enter("Hello"), again, Line("Smith", "Welcome."), hidden);
+        var talk = new Talk(this, d);
 
         talk.Runner.Start();
-        Check("a line whose conditions do not hold is left out", talk.Runner.Text == "Welcome.");
+        Check("a line whose checks do not hold is left out", talk.Runner.Text == "Welcome.");
         talk.Runner.Advance();
-        Check("and so are its actions", !talk.Runner.IsActive && (talk.Runner.Instance.ActionsOf(hidden)[0] as SpeakProbeAction)?.Ticks == 0);
+        Check("and so is its detour", !talk.Runner.IsActive && (talk.Runner.Instance.ActionOf((DialogueAction) aside[0]) as SpeakProbeAction)?.Ticks == 0);
 
         talk.Runner.Blackboard.Set("met", 1);
         talk.Runner.Start();
@@ -174,12 +191,11 @@ public partial class SpeakSelfTest : Node {
         var name = Entry("hero", Variant.Type.String, "Ada");
         var action = new SpeakProbeAction();
         Bind(action.Counter, gold);
-        var section = Section("Purse", Line("{hero}", "I have {gold} coins, {stranger}.", action));
-        Choice(section, "Keep all {gold}.", null);
-        var dialogue = Dialogue(section);
-        dialogue.Blackboard.Add(gold);
-        dialogue.Blackboard.Add(name);
-        var talk = new Talk(this, dialogue);
+        var d = new Dialogue();
+        d.Blackboard.Add(gold);
+        d.Blackboard.Add(name);
+        Stack(d, Enter("Purse"), Act(action), Line("{hero}", "I have {gold} coins, {stranger}."), Choose(Option("Keep all {gold}.")));
+        var talk = new Talk(this, d);
 
         talk.Runner.Start();
         Check("a runner's blackboard holds the dialogue's entries", talk.Runner.Blackboard.Get<string>("hero") == "Ada");
@@ -190,188 +206,269 @@ public partial class SpeakSelfTest : Node {
         talk.Free();
     }
 
-    // ---- options -----------------------------------------------------------------------------
+    // ---- detours -----------------------------------------------------------------------------
 
-    void ChoicesAreOfferedWithTheLastLine() {
-        var seen = Entry("seen", Variant.Type.Int, 0);
-        var late = Line("Smith", "Only for regulars.");
-        late.Conditions.Add(Needs(seen, 1));
-        var ask = Section("Ask", Line("Smith", "Welcome."), Line("Smith", "What do you need?"), late);
-        var sword = Section("Sword", Line("Smith", "A fine blade."));
-        Choice(ask, "A sword.", sword);
-        Choice(ask, "Nothing.", null);
-        var dialogue = Dialogue(ask, sword);
-        dialogue.Blackboard.Add(seen);
-        var talk = new Talk(this, dialogue);
+    void AWireIsADetourThatComesBack() {
+        var quest = new SpeakProbeAction();
+        var d = new Dialogue();
+        var side = Stack(d, Act(quest));
+        var entry = Enter("Start");
+        entry.Wire = side[0].Id;
+        var aside = Stack(d, Line("", "Aside one."), Line("", "Aside two."));
+        var hi = Line("", "Hi.");
+        hi.Wire = aside[0].Id;
+        Stack(d, entry, hi, Line("", "Back again."));
+        var talk = new Talk(this, d);
 
         talk.Runner.Start();
-        Check("no choice is offered while lines of the section are still to come", talk.Runner.Waiting == DialogueWait.Advance && talk.Runner.Choices.Length == 0);
+        var ran = talk.Runner.Instance.ActionOf((DialogueAction) side[0]) as SpeakProbeAction;
+        Check("an entry's wire is taken first, then the stack below it", ran?.Ticks == 1 && talk.Runner.Text == "Hi.");
         talk.Runner.Advance();
-        Check("the choices come with the section's last line — the last one that is going to be spoken",
-            talk.Runner.Text == "What do you need?" && talk.Runner.Waiting == DialogueWait.Choice
-            && talk.Runner.Choices.SequenceEqual(["A sword.", "Nothing."]));
+        Check("a line's wire is taken once it was said", talk.Runner.Text == "Aside one." && talk.Runner.Instance.Trail.SequenceEqual([(hi.Id, "wire")]));
+        talk.Runner.Advance();
+        talk.Runner.Advance();
+        Check("when the detour runs out, the dialogue comes back below where it left", talk.Runner.Text == "Back again.");
+        Check("then it is over", talk.Runner.Advance() && !talk.Runner.IsActive);
+
+        // A wire to a reroute leads on to where the reroute points.
+        var via = new MissReroute { TargetId = aside[0].Id };
+        d.Reroutes.Add(via);
+        hi.Wire = via.Id;
+        talk.Runner.Rebuild();
+        talk.Runner.Start();
+        talk.Runner.Advance();
+        Check("through reroutes too", talk.Runner.Text == "Aside one.");
+        talk.Free();
+    }
+
+    void ABranchIsAnIfInTheStack() {
+        var level = Entry("level", Variant.Type.Int, 4);
+        var d = new Dialogue();
+        d.Blackboard.Add(level);
+        var high = Stack(d, Line("", "High."));
+        var mid = Stack(d, Line("", "Mid."));
+        var low = Stack(d, Line("", "Low."));
+        var branch = new DialogueBranch();
+        branch.Cases.Add(Case(d, high[0], level, 9));
+        branch.Cases.Add(Case(d, mid[0], level, 5));
+        var never = new DialogueCase { Wire = low[0].Id };
+        branch.Cases.Add(never);
+        Stack(d, Enter("If"), branch, Line("", "After."));
+        var talk = new Talk(this, d);
+
+        talk.Runner.Start();
+        Check("a branch with no case that holds and nothing for otherwise just carries on below", talk.Runner.Text == "After.");
+        Check("a case without checks is never taken", talk.Runner.Instance.Trail.Count == 0);
+
+        talk.Runner.Blackboard.Set("level", 6);
+        talk.Runner.Start();
+        Check("the first case that holds is taken", talk.Runner.Text == "Mid." && talk.Runner.Instance.Trail.SequenceEqual([(branch.Id, $"case:{branch.Cases[1].Id}")]));
+        Check("and below the branch it goes on", talk.Runner.Advance() && talk.Runner.Text == "After.");
+
+        talk.Runner.Blackboard.Set("level", 10);
+        talk.Runner.Start();
+        Check("cases are asked in order", talk.Runner.Text == "High.");
+
+        branch.ElseWire = low[0].Id;
+        talk.Runner.Blackboard.Set("level", 1);
+        talk.Runner.Start();
+        Check("otherwise, the branch takes its other wire", talk.Runner.Text == "Low." && talk.Runner.Instance.Trail.SequenceEqual([(branch.Id, "else")]));
+        talk.Free();
+    }
+
+    void AnEndEndsEverything() {
+        var d = new Dialogue();
+        var deep = Stack(d, Line("", "Deep."), new DialogueEnd());
+        var mid = Line("", "Mid.");
+        mid.Wire = deep[0].Id;
+        var midStack = Stack(d, mid, Line("", "Never after mid."));
+        var top = Line("", "Top.");
+        top.Wire = midStack[0].Id;
+        Stack(d, Enter("Start"), top, Line("", "Never after top."));
+        var talk = new Talk(this, d);
+
+        talk.Runner.Start();
+        talk.Runner.Advance();
+        talk.Runner.Advance();
+        Check("two detours deep", talk.Runner.Text == "Deep.");
+        Check("an end ends the whole dialogue, with nothing it would have come back to said",
+            talk.Runner.Advance() && !talk.Runner.IsActive && !talk.Log.Any(l => l.StartsWith("Never")));
+        talk.Free();
+    }
+
+    void CirclesThatNeverWaitEnd() {
+        var d = new Dialogue();
+        var silent = Line("", "");
+        Stack(d, Enter("Spin"), silent);
+        silent.Wire = silent.Id;
+        var talk = new Talk(this, d);
+        Check("steps that go round in a circle without waiting end the dialogue instead of hanging", talk.Runner.Start() && !talk.Runner.IsActive);
+        talk.Free();
+
+        var e = new Dialogue();
+        var again = Line("", "Again.");
+        Stack(e, Enter("Loop"), again);
+        again.Wire = again.Id;
+        talk = new Talk(this, e);
+        talk.Runner.Start();
+        for (var i = 0; i < 2000; i++) talk.Runner.Advance();
+        Check("a circle that waits for the player can go on for ever", talk.Runner.IsActive && talk.Runner.Text == "Again.");
+        talk.Free();
+    }
+
+    // ---- choices -----------------------------------------------------------------------------
+
+    void ChoicesComeWithTheLineAbove() {
+        var d = new Dialogue();
+        var sword = Stack(d, Line("Smith", "A fine blade."));
+        var choice = Choose(Option("A sword.", sword[0]), Option("Nothing."));
+        Stack(d, Enter("Ask"), Line("Smith", "Welcome."), Line("Smith", "What do you need?"), choice, Line("Smith", "Come again."));
+        var talk = new Talk(this, d);
+
+        talk.Runner.Start();
+        Check("no choice is offered with a line that has another line below it", talk.Runner.Waiting == DialogueWait.Advance && talk.Runner.Choices.Length == 0);
+        talk.Runner.Advance();
+        Check("a choice right below a line comes with it",
+            talk.Runner.Text == "What do you need?" && talk.Runner.Waiting == DialogueWait.Choice && talk.Runner.Choices.SequenceEqual(["A sword.", "Nothing."]));
         Check("after that line, not before it",
             talk.Log.SequenceEqual(["started", "Smith: Welcome.", "Smith: What do you need?", "choices: A sword.|Nothing."]));
         Check("the player cannot just carry on past a choice", !talk.Runner.Advance());
         Check("nor pick what is not on offer", !talk.Runner.Choose(2) && !talk.Runner.Choose(-1));
 
-        Check("picking a choice goes to the section it leads to", talk.Runner.Choose(0) && talk.Runner.Text == "A fine blade."
-                                                                    && talk.Runner.Instance.Current == sword && talk.Runner.Choices.Length == 0);
+        Check("picking an option takes its detour", talk.Runner.Choose(0) && talk.Runner.Text == "A fine blade." && talk.Runner.Choices.Length == 0);
+        Check("which comes back below the choice", talk.Runner.Advance() && talk.Runner.Text == "Come again.");
 
         talk.Runner.Start();
         talk.Runner.Advance();
-        Check("a choice that leads nowhere ends the dialogue", talk.Runner.Choose(1) && !talk.Runner.IsActive);
-        talk.Free();
-    }
-
-    void ChoicesAreOfferedWhileTheirConditionsHold() {
-        var level = Entry("level", Variant.Type.Int, 3);
-        var ask = Section("Ask", Line("Smith", "What do you need?"));
-        var armour = Section("Armour", Line("Smith", "Sturdy plate."));
-        Choice(ask, "Dragon armour.", armour, Needs(level, 10));
-        Choice(ask, "Armour.", armour, Needs(level, 2));
-        var dialogue = Dialogue(ask, armour);
-        dialogue.Blackboard.Add(level);
-        var talk = new Talk(this, dialogue);
-
-        talk.Runner.Start();
-        Check("only the choices whose conditions hold are offered", talk.Runner.Choices.SequenceEqual(["Armour."]));
-        Check("and picked by their place among those offered", talk.Runner.Choose(0) && talk.Runner.Text == "Sturdy plate.");
+        Check("an option without a wire goes straight on below the choice", talk.Runner.Choose(1) && talk.Runner.Text == "Come again.");
         talk.Free();
 
-        var either = Section("Either", Line("", "Pick."));
-        var open = Choice(either, "Either will do.", null, Needs(level, 10), Needs(level, 1));
-        var selective = Dialogue(either);
-        selective.Blackboard.Add(level);
-        talk = new Talk(this, selective);
+        var lone = new Dialogue();
+        var act = new SpeakProbeAction();
+        Stack(lone, Enter("Menu"), Act(act), Choose(Option("Leave.")));
+        talk = new Talk(this, lone);
         talk.Runner.Start();
-        Check("a choice needs all of its conditions by default", talk.Runner.Choices.Length == 0);
-        open.Mode = ListMode.Selector;
-        talk.Runner.Rebuild();
-        talk.Runner.Start();
-        Check("or just one of them, as a selector", talk.Runner.Choices.SequenceEqual(["Either will do."]));
-        talk.Free();
-    }
-
-    void WithoutAChoiceTheDialogueCarriesOnByItself() {
-        var level = Entry("level", Variant.Type.Int, 1);
-        var ask = Section("Ask", Line("Smith", "Come back when you are stronger."));
-        var secret = Section("Secret", Line("Smith", "Take this."));
-        var later = Section("Later", Line("Smith", "Later."));
-        Choice(ask, "I am strong.", secret, Needs(level, 5));
-        Link(ask, later);
-        var dialogue = Dialogue(ask, secret, later);
-        dialogue.Blackboard.Add(level);
-        var talk = new Talk(this, dialogue);
-
-        talk.Runner.Start();
-        Check("with no choice on offer, the last line just waits to be carried on", talk.Runner.Waiting == DialogueWait.Advance && talk.Runner.Choices.Length == 0);
-        Check("and then the way on that is no choice is taken", talk.Runner.Advance() && talk.Runner.Text == "Later.");
-
-        talk.Runner.Blackboard.Set("level", 7);
-        talk.Runner.Start();
-        Check("once a choice is on offer, it has to be picked", talk.Runner.Choices.SequenceEqual(["I am strong."]) && !talk.Runner.Advance());
-        talk.Free();
-    }
-
-    void ASectionWhereNothingIsSaidIsABranch() {
-        var level = Entry("level", Variant.Type.Int, 4);
-        var seen = new SpeakProbeAction();
-        var check = Line("", "", seen);
-        var branch = Section("Branch", check);
-        var high = Section("High", Line("", "High."));
-        var low = Section("Low", Line("", "Low."));
-        Link(branch, high, Needs(level, 5));
-        Link(branch, low);
-        var dialogue = Dialogue(branch, high, low);
-        dialogue.Blackboard.Add(level);
-        var talk = new Talk(this, dialogue);
-
-        talk.Runner.Start();
-        Check("a section in which nothing is said shows nothing", talk.Log.SequenceEqual(["started"]) && talk.Runner.Text == "");
-        Check("but still runs its actions", (talk.Runner.Instance.ActionsOf(check)[0] as SpeakProbeAction)?.Ticks == 1);
-        Check("and moves on by itself, to the first option whose conditions hold", talk.Runner.Instance.Current == low);
-        Check("where the next tick picks up", talk.Runner.Waiting == DialogueWait.Actions);
-        talk.Runner.Tick(Step);
-        Check("so the section arrived at speaks a tick later", talk.Runner.Text == "Low." && talk.Log.Last() == "Low.");
-
-        talk.Runner.Blackboard.Set("level", 9);
-        talk.Runner.Start();
-        talk.Runner.Tick(Step);
-        Check("the branch follows the blackboard", talk.Runner.Text == "High.");
-        talk.Free();
-
-        var loop = Section("Loop");
-        Link(loop, loop);
-        talk = new Talk(this, Dialogue(loop));
-        talk.Runner.Start();
-        talk.Runner.Tick(Step);
-        Check("silent sections in a circle cannot hang a tick", talk.Runner.IsActive);
-        talk.Free();
-
-        talk = new Talk(this, Dialogue(Section("Dead end")));
-        Check("a silent section with no way on ends the dialogue", talk.Runner.Start() && !talk.Runner.IsActive && talk.Log.Last() == "finished");
-        talk.Free();
-
-        var menu = Section("Menu", Line("", "", new SpeakProbeAction()));
-        Choice(menu, "Leave.", null);
-        talk = new Talk(this, Dialogue(menu));
-        talk.Runner.Start();
-        Check("choices of a section in which nothing is said are offered by themselves",
+        Check("a choice with no line above is offered by itself",
             talk.Runner.Waiting == DialogueWait.Choice && talk.Runner.Text == "" && talk.Log.SequenceEqual(["started", "choices: Leave."]));
         talk.Free();
     }
 
-    void AnOptionCanLeadBackToTheLastChoice() {
-        var hub = Section("Hub", Line("Smith", "What now?"));
-        var weigh = Section("Weigh");
-        var lore = Section("Lore", Line("Smith", "An old forge."));
-        var deeper = Section("Deeper", Line("Smith", "Very old."));
-        var plain = Section("Plain", Line("Smith", "That is all."));
-        Choice(hub, "Tell me more.", weigh);
-        Choice(hub, "Enough.", plain);
-        Link(weigh, lore);
-        Choice(lore, "How old?", deeper);
-        var back = Link(lore, null);
-        back.Back = true;
-        var deeperBack = Choice(deeper, "I see.", null);
-        deeperBack.Back = true;
-        var talk = new Talk(this, Dialogue(hub, weigh, lore, deeper, plain));
+    void ChoicesAreOfferedWhileTheirChecksHold() {
+        var level = Entry("level", Variant.Type.Int, 3);
+        var d = new Dialogue();
+        d.Blackboard.Add(level);
+        var armour = Stack(d, Line("Smith", "Sturdy plate."));
+        var dragon = Option("Dragon armour.", armour[0]);
+        Needs(d, dragon.ConditionIds, level, 10);
+        var plain = Option("Armour.", armour[0]);
+        Needs(d, plain.ConditionIds, level, 2);
+        Stack(d, Enter("Ask"), Line("Smith", "What do you need?"), Choose(dragon, plain), Line("Smith", "Bye."));
+        var talk = new Talk(this, d);
+
+        talk.Runner.Start();
+        Check("only the options whose checks hold are offered", talk.Runner.Choices.SequenceEqual(["Armour."]));
+        Check("and picked by their place among those offered", talk.Runner.Choose(0) && talk.Runner.Text == "Sturdy plate.");
+
+        talk.Runner.Blackboard.Set("level", 0);
+        talk.Runner.Start();
+        Check("with nothing to offer, the line waits by itself and the dialogue then carries on below the choice",
+            talk.Runner.Waiting == DialogueWait.Advance && talk.Runner.Advance() && talk.Runner.Text == "Bye.");
+        talk.Free();
+    }
+
+    void ChecksCombine() {
+        var level = Entry("level", Variant.Type.Int, 3);
+        var d = new Dialogue();
+        d.Blackboard.Add(level);
+        var high = Check(d, level, 10);
+        var some = Check(d, level, 1);
+        var option = Option("Either will do.");
+        option.ConditionIds.Add(high);
+        option.ConditionIds.Add(some);
+        Stack(d, Enter("Either"), Line("", "Pick."), Choose(option));
+        var talk = new Talk(this, d);
+
+        talk.Runner.Start();
+        Check("several checks on one input all have to hold", talk.Runner.Choices.Length == 0);
+
+        var any = new DialogueCombination { Mode = CombineMode.Any, InputIds = [high, some] };
+        d.Checks.Add(any);
+        option.ConditionIds.Clear();
+        option.ConditionIds.Add(any.Id);
+        talk.Runner.Rebuild();
+        talk.Runner.Start();
+        Check("a combination of one of them holds when one does", talk.Runner.Choices.SequenceEqual(["Either will do."]));
+
+        any.Mode = CombineMode.All;
+        talk.Runner.Start();
+        Check("one of all of them when all do", talk.Runner.Choices.Length == 0);
+
+        var none = new DialogueCombination { Mode = CombineMode.None, InputIds = [high] };
+        d.Checks.Add(none);
+        any.Mode = CombineMode.Any;
+        any.InputIds.Clear();
+        any.InputIds.Add(none.Id);
+        talk.Runner.Rebuild();
+        talk.Runner.Start();
+        Check("combinations nest, and one of none holds when none does", talk.Runner.Choices.SequenceEqual(["Either will do."]));
+        Check("a combination fed by itself is spotted before it is wired", d.WouldLoop(none, any.Id) && !d.WouldLoop(any, high));
+        talk.Free();
+    }
+
+    void AChoiceCanRepeat() {
+        var d = new Dialogue();
+        var work = Stack(d, Line("Smith", "Ask the innkeeper."));
+        var bye = Stack(d, Line("Smith", "See you."), new DialogueLeave());
+        var kicked = Stack(d, Line("Smith", "Out!"), new DialogueEnd());
+        var hub = Choose(Option("Work?", work[0]), Option("Bye.", bye[0]), Option("Insult.", kicked[0]));
+        hub.Mode = ChoiceMode.Repeat;
+        Stack(d, Enter("Inn"), Line("Smith", "Well?"), hub, Line("Smith", "*watches you go*"));
+        var talk = new Talk(this, d);
+
+        talk.Runner.Start();
+        talk.Runner.Choose(0);
+        Check("an option of a repeating choice takes its detour", talk.Runner.Text == "Ask the innkeeper.");
+        Check("and then the choice is offered again, by itself",
+            talk.Runner.Advance() && talk.Runner.Waiting == DialogueWait.Choice && talk.Runner.Text == "" && talk.Runner.Choices.Length == 3);
+        talk.Runner.Choose(0);
+        talk.Runner.Advance();
+        Check("as often as it is picked", talk.Runner.Choices.SequenceEqual(["Work?", "Bye.", "Insult."]));
+
+        talk.Runner.Choose(1);
+        talk.Runner.Advance();
+        Check("leaving the choice carries on below it", talk.Runner.Text == "*watches you go*");
+        Check("and when that runs out, the dialogue is over", talk.Runner.Advance() && !talk.Runner.IsActive);
+
+        talk.Runner.Start();
+        talk.Runner.Choose(2);
+        Check("an end inside a repeating choice ends the dialogue", talk.Runner.Advance() && !talk.Runner.IsActive);
+
+        Check("a repeating choice with a way out is fine", !d.IsTrapped(hub));
+        hub.Options.RemoveAt(2);
+        hub.Options.RemoveAt(1);
+        Check("without one, it is reported", d.IsTrapped(hub) && d.Validate().Any(p => p.Contains("repeats")));
+        talk.Free();
+    }
+
+    void AChoiceCanRepeatUntilAllArePicked() {
+        var d = new Dialogue();
+        var a = Stack(d, Line("", "About the forge."));
+        var b = Stack(d, Line("", "About the town."));
+        var questions = Choose(Option("The forge?", a[0]), Option("The town?", b[0]));
+        questions.Mode = ChoiceMode.UntilAllPicked;
+        Stack(d, Enter("Questions"), Line("", "Ask away."), questions, Line("", "That is all."));
+        var talk = new Talk(this, d);
 
         talk.Runner.Start();
         talk.Runner.Choose(1);
-        Check("an option does not lead back unless it says so: without a target it ends the talk", talk.Runner.Advance() && !talk.Runner.IsActive);
+        talk.Runner.Advance();
+        Check("an option picked is not offered again", talk.Runner.Choices.SequenceEqual(["The forge?"]));
+        talk.Runner.Choose(0);
+        Check("once all are picked, the dialogue carries on below", talk.Runner.Advance() && talk.Runner.Text == "That is all.");
+        Check("such a choice is never trapped", !d.IsTrapped(questions));
 
         talk.Runner.Start();
-        talk.Runner.Choose(0);
-        talk.Runner.Tick(Step);
-        Check("a choice leads on, through a branch", talk.Runner.Text == "An old forge.");
-        Check("the trail runs from the choice through the branch the dialogue passed by itself",
-            talk.Runner.Instance.Trail.SequenceEqual([hub.Options[0], weigh.Options[0]]) && talk.Runner.Instance.EnteredBy == weigh.Options[0]);
-        talk.Runner.Choose(0);
-        Check("and a further choice further", talk.Runner.Text == "Very old.");
-        Check("the way here is kept from the player's last act on: through the branch, the trail holds both options",
-            talk.Runner.Instance.BackTarget == lore && talk.Runner.Instance.Trail.SequenceEqual([lore.Options[0]]));
-        Check("an option that leads back returns to the section the last choice was made in", talk.Runner.Choose(0) && talk.Runner.Instance.Current == lore);
-        Check("where it would go next is known beforehand, for the debugger", talk.Runner.Instance.BackTarget == hub && talk.Runner.Instance.Trail.SequenceEqual([deeperBack]));
-        Check("which starts over", talk.Runner.Text == "An old forge." && talk.Runner.Choices.SequenceEqual(["How old?"]));
-
-        lore.Options.Remove(lore.Options[0]);
-        talk.Runner.Rebuild();
-        talk.Runner.Start();
-        talk.Runner.Choose(0);
-        talk.Runner.Tick(Step);
-        Check("leading back skips the sections passed through without a choice", talk.Runner.Advance() && talk.Runner.Instance.Current == hub && talk.Runner.Text == "What now?");
-
-        talk.Runner.StartAt("Weigh");
-        talk.Runner.Tick(Step);
-        Check("with no choice made on the way, it goes back to where the talk was started", talk.Runner.Instance.BackTarget == weigh
-            && talk.Runner.Advance() && talk.Runner.Instance.Trail.SequenceEqual([back, weigh.Options[0]]));
-
-        talk.Runner.StartAt("Lore");
-        Check("and when it is still there, there is nowhere to go back to, and the talk ends",
-            talk.Runner.Instance.BackTarget == null && talk.Runner.Advance() && !talk.Runner.IsActive);
-        Check("leading back is no problem to report", Dialogue(hub, weigh, lore, deeper, plain).Validate().Length == 0);
+        Check("started anew, all are offered again", talk.Runner.Choices.Length == 2);
         talk.Free();
     }
 
@@ -379,11 +476,12 @@ public partial class SpeakSelfTest : Node {
 
     void CancellingEndsTheDialogue() {
         var action = new SpeakProbeAction { RunningTicks = 5 };
-        var line = Line("", "Never shown.", action);
-        var talk = new Talk(this, Dialogue(Section("Busy", line)));
+        var d = new Dialogue();
+        var steps = Stack(d, Enter("Busy"), Act(action), Line("", "Never shown."));
+        var talk = new Talk(this, d);
 
         talk.Runner.Start();
-        var running = talk.Runner.Instance.ActionsOf(line)[0] as SpeakProbeAction;
+        var running = talk.Runner.Instance.ActionOf((DialogueAction) steps[1]) as SpeakProbeAction;
         talk.Runner.Cancel();
         Check("cancelling ends the dialogue", !talk.Runner.IsActive && talk.Log.SequenceEqual(["started", "finished"]));
         Check("and interrupts the action it left running", running.Interrupts == 1 && running.AfterRuns == 0);
@@ -395,15 +493,15 @@ public partial class SpeakSelfTest : Node {
 
     void StoppingTheRunnerPausesIt() {
         var action = new SpeakProbeAction { RunningTicks = 1 };
-        var line = Line("", "At last.", action);
-        var section = Section("Busy", line);
-        var talk = new Talk(this, Dialogue(section));
+        var d = new Dialogue();
+        var steps = Stack(d, Enter("Busy"), Act(action), Line("", "At last."));
+        var talk = new Talk(this, d);
 
         talk.Runner.Start();
-        var running = talk.Runner.Instance.ActionsOf(line)[0] as SpeakProbeAction;
+        var running = talk.Runner.Instance.ActionOf((DialogueAction) steps[1]) as SpeakProbeAction;
         talk.Runner.Stop();
         Check("stopping the runner interrupts the running action", running.Interrupts == 1);
-        Check("but keeps the dialogue where it is", talk.Runner.IsActive && talk.Runner.Instance.Current == section);
+        Check("but keeps the dialogue where it is", talk.Runner.IsActive && talk.Runner.Instance.Current == steps[1]);
         talk.Runner.Tick(Step);
         Check("a stopped runner does not carry on", running.BeforeRuns == 1 && talk.Runner.Text == "");
 
@@ -417,14 +515,36 @@ public partial class SpeakSelfTest : Node {
     void AnActionCanCancelTheDialogue() {
         var quit = new SpeakProbeAction { CancelOnFirstTick = true, RunningTicks = 3 };
         var after = new SpeakProbeAction();
-        var line = Line("", "Never shown.", quit, after);
-        var talk = new Talk(this, Dialogue(Section("Quit", line)));
+        var d = new Dialogue();
+        var steps = Stack(d, Enter("Quit"), Act(quit), Act(after), Line("", "Never shown."));
+        var talk = new Talk(this, d);
 
         talk.Runner.Start();
-        var quitting = talk.Runner.Instance.ActionsOf(line)[0] as SpeakProbeAction;
+        var quitting = talk.Runner.Instance.ActionOf((DialogueAction) steps[1]) as SpeakProbeAction;
         Check("an action can cancel the dialogue it is part of", !talk.Runner.IsActive && talk.Log.SequenceEqual(["started", "finished"]));
         Check("which closes that action exactly once", quitting.Interrupts == 1 && quitting.AfterRuns == 0);
-        Check("and runs nothing that came after it", (talk.Runner.Instance.ActionsOf(line)[1] as SpeakProbeAction)?.Ticks == 0);
+        Check("and runs nothing that came after it", (talk.Runner.Instance.ActionOf((DialogueAction) steps[2]) as SpeakProbeAction)?.Ticks == 0);
+        talk.Free();
+    }
+
+    void StartingAnotherDialogueReplacesTheOneRunning() {
+        var coins = Entry("coins", Variant.Type.Int, 12);
+        var first = Say("One", "First.");
+        var second = new Dialogue();
+        second.Blackboard.Add(coins);
+        Stack(second, Enter("Count"), Line("", "{coins} coins."));
+        Stack(second, Enter("Aside"), Line("", "Psst."));
+        var talk = new Talk(this, first);
+
+        talk.Runner.Start();
+        Check("a runner can be handed another dialogue to play", talk.Runner.StartDialogue(second) && talk.Runner.Dialogue == second);
+        Check("which ends the one that was running", talk.Log.SequenceEqual(["started", "First.", "finished", "started", "12 coins."]));
+
+        talk.Runner.Start();
+        Check("starting again while a dialogue runs begins it anew", talk.Log.Skip(5).SequenceEqual(["finished", "started", "12 coins."]));
+
+        Check("a dialogue can be started at an entry, by its name", talk.Runner.StartAt("Aside") && talk.Runner.Text == "Psst.");
+        Check("but not at one it does not have", !talk.Runner.StartAt("Nowhere") && talk.Runner.Text == "Psst.");
         talk.Free();
     }
 
@@ -442,8 +562,8 @@ public partial class SpeakSelfTest : Node {
         events.DialogueFinished += Finished;
         events.AnyActiveChanged += Any;
 
-        var smith = new Talk(this, Dialogue(Section("Forge", Line("Smith", "Hot in here.")))) { Actor = { Name = "Smith" } };
-        var guard = new Talk(this, Dialogue(Section("Gate", Line("Guard", "Halt.")))) { Actor = { Name = "Guard" } };
+        var smith = new Talk(this, Say("Forge", "Hot in here.", "Smith")) { Actor = { Name = "Smith" } };
+        var guard = new Talk(this, Say("Gate", "Halt.", "Guard")) { Actor = { Name = "Guard" } };
         smith.Runner.Start();
         guard.Runner.Start();
         Check("every runner tells the hub, which tells when the first dialogue started",
@@ -473,7 +593,7 @@ public partial class SpeakSelfTest : Node {
         hud.AddChild(compass);
         AddChild(hud);
 
-        var talk = new Talk(this, Dialogue(Section("Gate", Line("Guard", "Halt."))));
+        var talk = new Talk(this, Say("Gate", "Halt.", "Guard"));
         talk.Runner.Start();
         Check("what is to hide during a dialogue hides", !health.Visible && !compass.Visible);
         talk.Runner.Advance();
@@ -495,10 +615,9 @@ public partial class SpeakSelfTest : Node {
         Check("the box is a scene of parts, and hidden while nothing is said", !box.Visible && text != null && speaker != null && choices != null);
 
         // Runners that come after the box find it all the same.
-        var ask = Section("Ask", Line("Smith", "Need anything?"));
-        Choice(ask, "A sword.", null);
-        Choice(ask, "Nothing.", null);
-        var smith = new Talk(this, Dialogue(ask));
+        var ask = new Dialogue();
+        Stack(ask, Enter("Ask"), Line("Smith", "Need anything?"), Choose(Option("A sword."), Option("Nothing.")));
+        var smith = new Talk(this, ask);
         smith.Runner.Start();
         Check("a runner that came later is shown", box.Visible && box.Showing == smith.Runner && speaker.Text == "Smith" && text.Text == "Need anything?");
         Check("a speaker part gets the speaker's resource along with the name", portrait.Speaker == Who("Smith") && portrait.SpeakerName == "Smith");
@@ -507,7 +626,9 @@ public partial class SpeakSelfTest : Node {
         text._Process(10);
         Check("and then come, one button each", !box.Writing && choices.GetChildCount() == 2 && (choices.GetChild(0) as Button)?.Text == "A sword.");
 
-        var guard = new Talk(this, Dialogue(Section("Gate", Line("Guard", "Halt."), Line("Guard", "Who goes there?"))));
+        var gate = new Dialogue();
+        Stack(gate, Enter("Gate"), Line("Guard", "Halt."), Line("Guard", "Who goes there?"));
+        var guard = new Talk(this, gate);
         guard.Runner.Start();
         Check("a dialogue started meanwhile takes the box over", box.Showing == guard.Runner && speaker.Text == "Guard" && text.Text == "Halt." && choices.GetChildCount() == 0);
         Check("carrying on goes to that one", (box.Writing ? box.Proceed() : true) && box.Proceed() && text.Text == "Who goes there?" && smith.Runner.IsActive);
@@ -524,41 +645,21 @@ public partial class SpeakSelfTest : Node {
         box.Free();
     }
 
-    void StartingAnotherDialogueReplacesTheOneRunning() {
-        var coins = Entry("coins", Variant.Type.Int, 12);
-        var first = Dialogue(Section("One", Line("", "First.")));
-        var second = Dialogue(Section("Count", Line("", "{coins} coins.")), Section("Aside", Line("", "Psst.")));
-        second.Blackboard.Add(coins);
-        var talk = new Talk(this, first);
-
-        talk.Runner.Start();
-        Check("a runner can be handed another dialogue to play", talk.Runner.StartDialogue(second) && talk.Runner.Dialogue == second);
-        Check("which ends the one that was running", talk.Log.SequenceEqual(["started", "First.", "finished", "started", "12 coins."]));
-
-        talk.Runner.Start();
-        Check("starting again while a dialogue runs begins it anew", talk.Log.Skip(5).SequenceEqual(["finished", "started", "12 coins."]));
-
-        Check("a dialogue can be started at a section, by its name", talk.Runner.StartAt("Aside") && talk.Runner.Text == "Psst.");
-        Check("but not at one it does not have", !talk.Runner.StartAt("Nowhere") && talk.Runner.Text == "Psst.");
-        talk.Free();
-    }
-
     // ---- translation -------------------------------------------------------------------------
 
     void TextsAreTranslated() {
         var gold = Entry("gold", Variant.Type.Int, 3);
-        var section = Section("Shop", Line("Smith", "That makes {gold} coins."), Line("Guard", "Yes."), Line("Smith", "Yes."));
-        Choice(section, "Pay.", null);
-        var dialogue = Dialogue(section);
-        dialogue.Blackboard.Add(gold);
+        var d = new Dialogue();
+        d.Blackboard.Add(gold);
+        Stack(d, Enter("Shop"), Line("Smith", "That makes {gold} coins."), Line("Guard", "Yes."), Line("Smith", "Yes."), Choose(Option("Pay.")));
 
-        var texts = dialogue.TranslatableTexts().ToList();
-        Check("a dialogue lists its texts for translation: speakers, lines and choices, each once",
+        var texts = d.TranslatableTexts().ToList();
+        Check("a dialogue lists its texts for translation: speakers, lines and options, each once",
             texts.SequenceEqual([("Smith", ""), ("That makes {gold} coins.", ""), ("Guard", ""), ("Yes.", ""), ("Pay.", "")]));
-        Check("the speakers it uses are the resources its lines point at, each once", dialogue.SpeakersUsed().SequenceEqual([Who("Smith"), Who("Guard")]));
+        Check("the speakers it uses are the resources its lines point at, each once", d.SpeakersUsed().SequenceEqual([Who("Smith"), Who("Guard")]));
 
-        dialogue.SpeakerAsTranslationContext = true;
-        texts = [.. dialogue.TranslatableTexts()];
+        d.SpeakerAsTranslationContext = true;
+        texts = [.. d.TranslatableTexts()];
         Check("with the speaker as context where the dialogue asks for it",
             texts.Contains(("Yes.", "Guard")) && texts.Contains(("Yes.", "Smith")) && texts.Contains(("Smith", "")) && texts.Contains(("Pay.", "")));
 
@@ -573,7 +674,7 @@ public partial class SpeakSelfTest : Node {
         TranslationServer.SetLocale("en");
         TranslationServer.AddTranslation(german);
 
-        var talk = new Talk(this, dialogue);
+        var talk = new Talk(this, d);
         talk.Runner.Start();
         Check("without a translation for the language, a text is shown as written", talk.Runner.Text == "That makes 3 coins." && talk.Runner.Speaker == "Smith");
         TranslationServer.SetLocale("de");
@@ -582,7 +683,7 @@ public partial class SpeakSelfTest : Node {
         talk.Runner.Advance();
         Check("the same words are translated by who says them", talk.Runner.Text == "Jawohl.");
         talk.Runner.Advance();
-        Check("each in their own way, choices included", talk.Runner.Text == "Ja." && talk.Runner.Choices.SequenceEqual(["Bezahlen."]));
+        Check("each in their own way, options included", talk.Runner.Text == "Ja." && talk.Runner.Choices.SequenceEqual(["Bezahlen."]));
 
         TranslationServer.SetLocale("en");
         Check("and back", talk.Runner.Text == "Yes." && talk.Runner.Choices.SequenceEqual(["Pay."]) && talk.Log.Last() == "choices: Pay.");
@@ -594,11 +695,13 @@ public partial class SpeakSelfTest : Node {
     // ---- from behavior trees and state machines ----------------------------------------------
 
     void AnActionStartsADialogueAndWaitsForIt() {
-        var dialogue = Dialogue(Section("Hello", Line("", "Hello.")), Section("Aside", Line("", "Psst.")));
+        var d = new Dialogue();
+        Stack(d, Enter("Hello"), Line("", "Hello."));
+        Stack(d, Enter("Aside"), Line("", "Psst."));
         var talk = new Talk(this, null);
         var ctx = new MissContext { Actor = talk.Actor, Blackboard = new Blackboard(), Delta = Step };
 
-        var start = (StartDialogueAction) new StartDialogueAction { Dialogue = dialogue }.CloneRuntime();
+        var start = (StartDialogueAction) new StartDialogueAction { Dialogue = d }.CloneRuntime();
         start.Begin(ctx);
         Check("the action starts its dialogue on the actor's runner", start.Execute(ctx) == MissStatus.Running && talk.Runner.Text == "Hello.");
         Check("and keeps running while it lasts", start.Execute(ctx) == MissStatus.Running);
@@ -611,24 +714,24 @@ public partial class SpeakSelfTest : Node {
         start.Interrupt(ctx);
         Check("interrupted, it cancels the dialogue it started", !talk.Runner.IsActive);
 
-        var fire = (StartDialogueAction) new StartDialogueAction { Dialogue = dialogue, WaitUntilFinished = false }.CloneRuntime();
+        var fire = (StartDialogueAction) new StartDialogueAction { Dialogue = d, WaitUntilFinished = false }.CloneRuntime();
         fire.Begin(ctx);
         Check("it can also just start it and be done", fire.Execute(ctx) == MissStatus.Success && talk.Runner.IsActive);
         talk.Runner.Cancel();
 
-        var own = (StartDialogueAction) new StartDialogueAction { Section = "Aside" }.CloneRuntime();
+        var own = (StartDialogueAction) new StartDialogueAction { Entry = "Aside" }.CloneRuntime();
         own.Begin(ctx);
-        Check("without a dialogue of its own it plays the runner's, at the section it names", own.Execute(ctx) == MissStatus.Running && talk.Runner.Text == "Psst.");
+        Check("without a dialogue of its own it plays the runner's, at the entry it names", own.Execute(ctx) == MissStatus.Running && talk.Runner.Text == "Psst.");
         talk.Runner.Cancel();
 
-        var byPath = (StartDialogueAction) new StartDialogueAction { Dialogue = dialogue, Runner = new NodePath("Nowhere") }.CloneRuntime();
+        var byPath = (StartDialogueAction) new StartDialogueAction { Dialogue = d, Runner = new NodePath("Nowhere") }.CloneRuntime();
         byPath.Begin(ctx);
         Check("a path to no runner makes it fail", byPath.Execute(ctx) == MissStatus.Failure && !talk.Runner.IsActive);
 
         // An actor without a runner of its own falls back on any runner in the scene.
         var bystander = new Node { Name = "Bystander" };
         AddChild(bystander);
-        var elsewhere = (StartDialogueAction) new StartDialogueAction { Dialogue = dialogue }.CloneRuntime();
+        var elsewhere = (StartDialogueAction) new StartDialogueAction { Dialogue = d }.CloneRuntime();
         var other = ctx with { Actor = bystander };
         elsewhere.Begin(other);
         Check("an actor without a runner of its own uses one from the scene", elsewhere.Execute(other) == MissStatus.Running && talk.Runner.IsActive);
@@ -638,7 +741,7 @@ public partial class SpeakSelfTest : Node {
     }
 
     void AConditionTellsWhetherADialogueIsRunning() {
-        var talk = new Talk(this, Dialogue(Section("Hello", Line("", "Hello."))));
+        var talk = new Talk(this, Say("Hello", "Hello."));
         var ctx = new MissContext { Actor = talk.Actor, Blackboard = new Blackboard(), Delta = Step };
         var active = (DialogueActiveCondition) new DialogueActiveCondition().CloneRuntime();
         var over = (DialogueActiveCondition) new DialogueActiveCondition { Negate = true }.CloneRuntime();
@@ -668,14 +771,14 @@ public partial class SpeakSelfTest : Node {
         var stream = MisspeakDebug.NewStream((message, data) => sent.Add((message, data)), () => now);
 
         const string path = "user://misspeak_debug_dialogue.tres";
-        var busy = Line("", "Second.", new SpeakProbeAction { RunningTicks = 1 });
+        var d = new Dialogue();
+        var answer = Stack(d, Line("", "Good."));
+        var option = Option("Go on.", answer[0]);
         var first = Line("", "First.");
-        var ask = Section("Ask", first, busy);
-        var answer = Section("Answer", Line("", "Good."));
-        var choice = Choice(ask, "Go on.", answer);
-        var dialogue = Dialogue(ask, answer);
-        dialogue.TakeOverPath(path);
-        var talk = new Talk(this, dialogue);
+        var busy = new SpeakProbeAction { RunningTicks = 1 };
+        var steps = Stack(d, Enter("Ask"), first, Act(busy), Line("", "Second."), Choose(option));
+        d.TakeOverPath(path);
+        var talk = new Talk(this, d);
         var id = (long) talk.Runner.GetInstanceId();
 
         stream.Register(talk.Runner);
@@ -690,9 +793,9 @@ public partial class SpeakSelfTest : Node {
 
         stream.OnEditorMessage("watch_path", [path]);
         var state = sent.LastOrDefault(m => m.Message == "state").Data;
-        Check("watching a dialogue brings where its runner is, right away: the section and the line on show",
-            state != null && state[0].AsInt64() == id && state[1].AsString() == ask.Id && state[2].AsString() == first.Id
-            && state[3].AsInt32() == (int) DialogueWait.Advance && state[5].AsString() == "");
+        Check("watching a dialogue brings where its runner is, right away: the step and the line on show",
+            state != null && state[0].AsInt64() == id && state[1].AsString() == first.Id && state[2].AsString() == first.Id
+            && state[3].AsInt32() == (int) DialogueWait.Advance);
 
         var before = sent.Count;
         now += 100;
@@ -703,39 +806,43 @@ public partial class SpeakSelfTest : Node {
         now += 100;
         talk.Runner.Advance();
         stream.SendState(talk.Runner);
-        Check("a line whose actions are still running is the line the dialogue is at",
-            sent.Count == before + 1 && sent[^1].Data[2].AsString() == busy.Id && sent[^1].Data[3].AsInt32() == (int) DialogueWait.Actions);
+        Check("an action still running is the step the dialogue is at, with no line on show",
+            sent.Count == before + 1 && sent[^1].Data[1].AsString() == steps[2].Id && sent[^1].Data[2].AsString() == "" && sent[^1].Data[3].AsInt32() == (int) DialogueWait.Actions);
 
         now += 100;
         talk.Runner.Tick(Step);
         talk.Runner.Choose(0);
         stream.SendState(talk.Runner);
-        Check("a change of section is sent with the option that led there",
-            sent[^1].Data[1].AsString() == answer.Id && sent[^1].Data[5].AsString() == choice.Id && talk.Runner.Instance.EnteredBy == choice);
-        Check("along with the trail of options taken, and where leading back would go",
-            sent[^1].Data[6].AsStringArray().SequenceEqual([choice.Id]) && sent[^1].Data[7].AsString() == ask.Id);
+        Check("a wire taken is sent as the step it left and its port",
+            sent[^1].Data[1].AsString() == answer[0].Id && sent[^1].Data[5].AsStringArray().SequenceEqual([$"{steps[4].Id}|option:{option.Id}"]));
 
         now += 100;
         talk.Runner.Advance();
         stream.SendState(talk.Runner);
-        Check("the end of the talk is sent as being in no section", sent[^1].Message == "state" && sent[^1].Data[1].AsString() == "");
+        Check("the end of the talk is sent as being at no step", sent[^1].Message == "state" && sent[^1].Data[1].AsString() == "");
 
         stream.Unregister(talk.Runner);
         Check("a runner that goes says so", sent[^1].Message == "unregister" && sent[^1].Data[0].AsInt64() == id);
         talk.Free();
     }
 
-    // ---- instance isolation and serialisation ------------------------------------------------
+    // ---- instance isolation, serialisation, older files --------------------------------------
 
     void TwoRunnersOfOneDialogueAreIndependent() {
-        var dialogue = Dialogue(Section("Count", Line("", "One."), Line("", "Two.")));
-        var a = new Talk(this, dialogue);
-        var b = new Talk(this, dialogue);
+        var d = new Dialogue();
+        var hub = Choose(Option("A."), Option("B."));
+        hub.Mode = ChoiceMode.UntilAllPicked;
+        Stack(d, Enter("Count"), Line("", "One."), Line("", "Two."), hub);
+        var a = new Talk(this, d);
+        var b = new Talk(this, d);
 
         a.Runner.Start();
         b.Runner.Start();
         a.Runner.Advance();
         Check("two runners of one dialogue each keep their own place", a.Runner.Text == "Two." && b.Runner.Text == "One.");
+        a.Runner.Choose(0);
+        b.Runner.Advance();
+        Check("and their own picks", a.Runner.Choices.SequenceEqual(["B."]) && b.Runner.Choices.SequenceEqual(["A.", "B."]));
         a.Free();
         b.Free();
     }
@@ -751,6 +858,51 @@ public partial class SpeakSelfTest : Node {
         }
     }
 
+    void ADialogueSurvivesSavingAndLoading() {
+        var count = Entry("count", Variant.Type.Int, 0);
+        var action = new SpeakProbeAction { RunningTicks = 1 };
+        Bind(action.Counter, count);
+        var d = new Dialogue();
+        d.Blackboard.Add(count);
+        var answer = Stack(d, Line("Smith", "Good."));
+        var question = Line("Smith", "Well?");
+        Needs(d, question.ConditionIds, count, 0);
+        var option = Option("Yes.", answer[0]);
+        Needs(d, option.ConditionIds, count, 2);
+        var any = new DialogueCombination { Mode = CombineMode.Any, InputIds = [option.ConditionIds[0]] };
+        d.Checks.Add(any);
+        var choice = Choose(option);
+        choice.Mode = ChoiceMode.UntilAllPicked;
+        var branch = new DialogueBranch { ElseWire = answer[0].Id };
+        branch.Cases.Add(new DialogueCase { ConditionIds = [any.Id], Wire = answer[0].Id });
+        var steps = Stack(d, Enter("Ask"), Act(action), question, choice, branch, new DialogueLeave(), new DialogueEnd());
+        d.StartId = steps[0].Id;
+        steps[0].GraphPosition = new Vector2(40, 80);
+
+        const string path = "user://misspeak_dialogue.tres";
+        Check("a dialogue saves", ResourceSaver.Save(d, path) == Error.Ok);
+        var loaded = ResourceLoader.Load<Dialogue>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
+        Check("steps come back with their ids, kinds, stacks and places",
+            loaded != null && loaded.Steps.Select(s => (s.Id, s.GetType(), s.Below)).SequenceEqual(d.Steps.Select(s => (s.Id, s.GetType(), s.Below)))
+            && loaded.StartEntry?.Id == steps[0].Id && loaded.StartEntry.GraphPosition == new Vector2(40, 80));
+        var line = loaded?.FindStep(question.Id) as DialogueLine;
+        Check("a line comes back with its speaker, text and checks", line is { SpokenBy.Name: "Smith", Text: "Well?" } && line.ConditionIds.SequenceEqual(question.ConditionIds));
+        Check("an action comes back with its link", loaded?.FindStep(steps[1].Id) is DialogueAction { Action: SpeakProbeAction { RunningTicks: 1 } node } && node.Counter.EntryId == count.Id);
+        Check("a choice comes back with its mode and options",
+            loaded?.FindStep(choice.Id) is DialogueChoice { Mode: ChoiceMode.UntilAllPicked } c && c.Options[0] is { Text: "Yes." } o && o.Id == option.Id && o.Wire == answer[0].Id);
+        Check("a branch with its cases and other wire",
+            loaded?.FindStep(branch.Id) is DialogueBranch b && b.ElseWire == answer[0].Id && b.Cases[0].ConditionIds.SequenceEqual([any.Id]));
+        Check("checks come back with what they hold",
+            loaded?.FindCheck(option.ConditionIds[0]) is DialogueCondition { Condition: SpeakProbeCondition { AtLeast: 2 } }
+            && loaded.FindCheck(any.Id) is DialogueCombination { Mode: CombineMode.Any } comb && comb.InputIds.SequenceEqual(any.InputIds));
+
+        var talk = new Talk(this, loaded);
+        talk.Runner.Start();
+        talk.Runner.Tick(Step);
+        Check("a loaded dialogue plays", talk.Runner.Text == "Well?");
+        talk.Free();
+    }
+
     void AnOlderDialogueGetsSpeakerResources() {
         // As files were before speakers were resources: lines name them, the dialogue lists them.
         const string path = "user://misspeak_old_speakers.tres";
@@ -758,8 +910,8 @@ public partial class SpeakSelfTest : Node {
             [gd_resource type="Resource" script_class="Dialogue" format=3]
 
             [ext_resource type="Script" path="res://addons/misspeak/runtime/Dialogue.cs" id="1"]
-            [ext_resource type="Script" path="res://addons/misspeak/runtime/DialogueSection.cs" id="2"]
-            [ext_resource type="Script" path="res://addons/misspeak/runtime/DialogueLine.cs" id="3"]
+            [ext_resource type="Script" path="res://addons/misspeak/runtime/legacy/LegacyDialogueSection.cs" id="2"]
+            [ext_resource type="Script" path="res://addons/misspeak/runtime/legacy/LegacyDialogueLine.cs" id="3"]
             [ext_resource type="Script" path="res://addons/misspeak/runtime/DialogueSpeaker.cs" id="4"]
 
             [sub_resource type="Resource" id="nurse"]
@@ -794,8 +946,11 @@ public partial class SpeakSelfTest : Node {
         using (var file = FileAccess.Open(path, FileAccess.ModeFlags.Write)) file.StoreString(old);
 
         var dialogue = ResourceLoader.Load<Dialogue>(path, "", ResourceLoader.CacheMode.Ignore);
-        var lines = dialogue.Sections[0].Lines;
-        Check("an older dialogue is upgraded, once", dialogue.UpgradeSpeakers() && !dialogue.UpgradeSpeakers());
+        Check("an older dialogue is upgraded, once", dialogue.Upgrade() && !dialogue.Upgrade());
+        var lines = dialogue.Lines.ToList();
+        Check("its section became an entry above a stack of its lines",
+            dialogue.StartEntry is { Name: "Ward" } entry && dialogue.FindStep(entry.Below) == lines[0]
+            && lines[0].Below == lines[1].Id && lines[1].Below == lines[2].Id);
         Check("a line gets the speaker the dialogue listed under its name, shared by all their lines",
             lines[0].SpokenBy is { Name: "Nurse" } && ReferenceEquals(lines[0].SpokenBy, lines[1].SpokenBy));
         Check("and one it did not list gets a new speaker of that name", lines[2].SpokenBy is { Name: "Patient" } && dialogue.SpeakersUsed().Count == 2);
@@ -803,9 +958,9 @@ public partial class SpeakSelfTest : Node {
         ResourceSaver.Save(dialogue, path);
         var saved = FileAccess.GetFileAsString(path);
         var again = ResourceLoader.Load<Dialogue>(path, "", ResourceLoader.CacheMode.Ignore);
-        Check("saved again, the names and the list are gone and the speakers stay",
-            !saved.Contains("Speaker = \"") && !saved.Contains("Speakers =") && !again.UpgradeSpeakers()
-            && again.Sections[0].Lines.Select(l => l.SpokenBy?.Name).SequenceEqual(["Nurse", "Nurse", "Patient"]));
+        Check("saved again, sections, names and the list are gone and the speakers stay",
+            !saved.Contains("Speaker = \"") && !saved.Contains("Speakers =") && !saved.Contains("Sections =") && !again.Upgrade()
+            && again.Lines.Select(l => l.SpokenBy?.Name).SequenceEqual(["Nurse", "Nurse", "Patient"]));
 
         using (var file = FileAccess.Open(path, FileAccess.ModeFlags.Write)) file.StoreString(old);
         var talk = new Talk(this, ResourceLoader.Load<Dialogue>(path, "", ResourceLoader.CacheMode.Ignore));
@@ -814,54 +969,93 @@ public partial class SpeakSelfTest : Node {
         DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(path));
     }
 
-    void ADialogueSurvivesSavingAndLoading() {
-        var count = Entry("count", Variant.Type.Int, 0);
-        var action = new SpeakProbeAction { RunningTicks = 1 };
-        Bind(action.Counter, count);
-        var question = Line("Smith", "Well?", action);
-        question.Conditions.Add(Needs(count, 0));
-        var ask = Section("Ask", question);
-        var answer = Section("Answer", Line("Smith", "Good."));
-        var choice = Choice(ask, "Yes.", answer, Needs(count, 2));
-        var dialogue = Dialogue(answer, ask);
-        dialogue.StartSectionId = ask.Id;
-        dialogue.Blackboard.Add(count);
+    /// <summary>Sections built as an older file had them, upgraded, and played as they used to play.</summary>
+    void SectionsBecomeStacksThatRunAsBefore() {
+        var level = Entry("level", Variant.Type.Int, 1);
+        var d = new Dialogue();
+        d.Blackboard.Add(level);
 
-        const string path = "user://misspeak_dialogue.tres";
-        Check("a dialogue saves", ResourceSaver.Save(dialogue, path) == Error.Ok);
-        var loaded = ResourceLoader.Load<Dialogue>(path, cacheMode: ResourceLoader.CacheMode.Ignore);
-        var loadedAsk = loaded?.FindSection(ask.Id);
-        var loadedLine = loadedAsk?.Lines.FirstOrDefault();
-        Check("sections come back with their ids and names", loadedAsk is { Name: "Ask" } && loaded.StartSection == loadedAsk);
-        Check("a line comes back with its speaker, text and condition",
-            loadedLine is { SpokenBy.Name: "Smith", Text: "Well?" } && loadedLine.Id == question.Id && loadedLine.Conditions.FirstOrDefault() is SpeakProbeCondition);
-        Check("its action comes back with its link", loadedLine?.Actions.FirstOrDefault() is SpeakProbeAction { RunningTicks: 1 } node && node.Counter.EntryId == count.Id);
-        Check("an option comes back with its text, target and condition",
-            loadedAsk?.Options.FirstOrDefault() is { Text: "Yes." } option && option.Id == choice.Id
-            && option.TargetSectionId == answer.Id && option.Conditions.FirstOrDefault() is SpeakProbeCondition { AtLeast: 2 });
+        var hub = OldSection("Hub", OldLine("Smith", "What now?"));
+        var weigh = OldSection("Weigh");
+        var lore = OldSection("Lore", OldLine("Smith", "An old forge."));
+        var plain = OldSection("Plain", OldLine("Smith", "That is all."));
+        var gated = OldLine("Smith", "Only for the strong.");
+        gated.Conditions.Add(OldNeeds(level, 5));
+        var counted = new SpeakProbeAction();
+        gated.Actions.Add(counted);
+        var strong = OldSection("Strong", gated, OldLine("Smith", "Anyway."));
+        OldOption(hub, "Tell me more.", weigh);
+        OldOption(hub, "Strength?", strong);
+        OldOption(hub, "Enough.", plain);
+        OldOption(weigh, "", lore, OldNeeds(level, 3));
+        OldOption(weigh, "", plain);
+        OldOption(lore, "Go back.", null).Back = true;
+        foreach (var section in new[] { hub, weigh, lore, plain, strong }) d.Sections.Add(section);
+        d.StartSectionId = hub.Id;
 
-        var talk = new Talk(this, loaded);
+        Check("a dialogue of sections is upgraded to steps", d.Upgrade() && d.Sections.Count == 0 && d.Steps.Count > 0);
+        Check("the upgraded dialogue has no problems", d.Validate().Length == 0);
+        var talk = new Talk(this, d);
+
         talk.Runner.Start();
-        talk.Runner.Tick(Step);
-        Check("a loaded dialogue plays", talk.Runner.Text == "Well?" && talk.Runner.Choices.SequenceEqual(["Yes."]));
+        Check("it starts where it did, with the choices on the last line",
+            talk.Runner.Text == "What now?" && talk.Runner.Choices.SequenceEqual(["Tell me more.", "Strength?", "Enough."]));
+        talk.Runner.Choose(0);
+        Check("a section of ways on by themselves picks the first that holds, else the one without conditions", talk.Runner.Text == "That is all.");
+        Check("and running out still ends it", talk.Runner.Advance() && !talk.Runner.IsActive);
+
+        talk.Runner.Blackboard.Set("level", 3);
+        talk.Runner.Start();
+        talk.Runner.Choose(0);
+        Check("with the conditions holding, the other way", talk.Runner.Text == "An old forge.");
+        Check("leading back goes to where the choice was made, which starts over",
+            talk.Runner.Choose(0) && talk.Runner.Text == "What now?" && talk.Runner.Choices.Length == 3);
+
+        talk.Runner.Choose(1);
+        Check("a line skipped by its conditions skips its actions too",
+            talk.Runner.Text == "Anyway." && (talk.Runner.Instance.ActionOf(d.Steps.OfType<DialogueAction>().First()) as SpeakProbeAction)?.Ticks == 0);
+        talk.Runner.Blackboard.Set("level", 5);
+        talk.Runner.Start();
+        talk.Runner.Choose(1);
+        Check("and holding, both run", talk.Runner.Text == "Only for the strong."
+                                       && (talk.Runner.Instance.ActionOf(d.Steps.OfType<DialogueAction>().First()) as SpeakProbeAction)?.Ticks == 1
+                                       && talk.Runner.Advance() && talk.Runner.Text == "Anyway.");
+        talk.Free();
+    }
+
+    void TheDemoDialogueStillPlays() {
+        const string path = "res://misspeak demo/demo_dialogue.tres";
+        if (!ResourceLoader.Exists(path)) return;
+        var d = ResourceLoader.Load<Dialogue>(path, "", ResourceLoader.CacheMode.Ignore);
+        d.Upgrade();
+        Check("the demo dialogue upgrades without problems", d.Validate().Length == 0);
+        var talk = new Talk(this, d);
+        Check("and plays", talk.Runner.Start() && talk.Runner.Text != "");
         talk.Free();
     }
 
     void ProblemsAreReported() {
-        Check("a dialogue without sections says so", new Dialogue().Validate().Any(p => p.Contains("no sections")));
+        Check("a dialogue without steps says so", new Dialogue().Validate().Any(p => p.Contains("no steps")));
 
-        var section = Section("Odd", Line("", "Hm."), Line("", ""));
-        section.Options.Add(new DialogueOption { TargetSectionId = "gone" });
-        var dialogue = Dialogue(section, Section("Empty"));
-        dialogue.StartSectionId = "gone";
-        var problems = dialogue.Validate();
+        var d = new Dialogue();
+        var choice = new DialogueChoice();
+        var line = Line("", "Hm.");
+        line.Wire = "gone";
+        line.ConditionIds.Add("vanished");
+        var branch = new DialogueBranch();
+        branch.Cases.Add(new DialogueCase());
+        Stack(d, Enter("Odd"), line, new DialogueAction(), choice, branch);
+        d.StartId = "gone";
+        var problems = d.Validate();
 
-        Check("a missing start section is reported", problems.Any(p => p.Contains("start section")));
-        Check("an option to a section that is gone is reported", problems.Any(p => p.Contains("no longer exists") && p.Contains("option")));
-        Check("a line that says and does nothing is reported", problems.Any(p => p.Contains("Odd: line #2")));
-        Check("a section that does nothing at all is reported, by its name", problems.Any(p => p.Contains("Empty: has no lines")));
+        Check("a missing start entry is reported", problems.Any(p => p.Contains("start entry")));
+        Check("a wire to a step that is gone is reported", problems.Any(p => p.Contains("Hm.") && p.Contains("wire")));
+        Check("so is a condition that is gone", problems.Any(p => p.Contains("Hm.") && p.Contains("condition")));
+        Check("an action step without an action is reported", problems.Any(p => p.Contains("no action")));
+        Check("a choice without options is reported", problems.Any(p => p.Contains("no options")));
+        Check("a case without conditions is reported", problems.Any(p => p.Contains("never taken")));
 
-        Check("a sound dialogue has no problems", Dialogue(Section("Fine", Line("", "Fine."))).Validate().Length == 0);
+        Check("a sound dialogue has no problems", Say("Fine", "Fine.").Validate().Length == 0);
     }
 
     // ---- helpers -----------------------------------------------------------------------------
@@ -886,38 +1080,68 @@ public partial class SpeakSelfTest : Node {
         public void Free() => Actor.Free();
     }
 
-    static Dialogue Dialogue(params DialogueSection[] sections) {
+    /// <summary>Adds the steps to the dialogue, each hanging under the one before. Returns them.</summary>
+    static DialogueStep[] Stack(Dialogue dialogue, params DialogueStep[] steps) {
+        for (var i = 0; i < steps.Length - 1; i++) steps[i].Below = steps[i + 1].Id;
+        foreach (var step in steps) dialogue.Steps.Add(step);
+        return steps;
+    }
+
+    /// <summary>A dialogue of one entry and one line.</summary>
+    static Dialogue Say(string entry, string text, string speaker = "") {
         var dialogue = new Dialogue();
-        foreach (var section in sections) dialogue.Sections.Add(section);
+        Stack(dialogue, Enter(entry), Line(speaker, text));
         return dialogue;
     }
 
-    static DialogueSection Section(string name, params DialogueLine[] lines) {
-        var section = new DialogueSection { Name = name };
+    static DialogueEntry Enter(string name) => new() { Name = name };
+
+    static DialogueLine Line(string speaker, string text) => new() { SpokenBy = speaker == "" ? null : Who(speaker), Text = text };
+
+    static DialogueAction Act(MissNode action) => new() { Action = action };
+
+    static DialogueChoice Choose(params DialogueOption[] options) {
+        var choice = new DialogueChoice();
+        foreach (var option in options) choice.Options.Add(option);
+        return choice;
+    }
+
+    static DialogueOption Option(string text, DialogueStep to = null) => new() { Text = text, Wire = to?.Id ?? "" };
+
+    static DialogueCase Case(Dialogue dialogue, DialogueStep to, BlackboardEntry entry, int atLeast) {
+        var @case = new DialogueCase { Wire = to.Id };
+        Needs(dialogue, @case.ConditionIds, entry, atLeast);
+        return @case;
+    }
+
+    /// <summary>A condition box that holds while the entry is at least <paramref name="atLeast"/>; returns its id.</summary>
+    static string Check(Dialogue dialogue, BlackboardEntry entry, int atLeast) {
+        var check = new DialogueCondition { Condition = OldNeeds(entry, atLeast) };
+        dialogue.Checks.Add(check);
+        return check.Id;
+    }
+
+    static void Needs(Dialogue dialogue, Godot.Collections.Array<string> into, BlackboardEntry entry, int atLeast) => into.Add(Check(dialogue, entry, atLeast));
+
+    static SpeakProbeCondition OldNeeds(BlackboardEntry entry, int atLeast) {
+        var condition = new SpeakProbeCondition { AtLeast = atLeast };
+        Bind(condition.Value, entry);
+        return condition;
+    }
+
+    static LegacyDialogueSection OldSection(string name, params LegacyDialogueLine[] lines) {
+        var section = new LegacyDialogueSection { Name = name };
         foreach (var line in lines) section.Lines.Add(line);
         return section;
     }
 
-    static DialogueLine Line(string speaker, string text, params MissNode[] actions) {
-        var line = new DialogueLine { SpokenBy = speaker == "" ? null : Who(speaker), Text = text };
-        foreach (var action in actions) line.Actions.Add(action);
-        return line;
-    }
+    static LegacyDialogueLine OldLine(string speaker, string text) => new() { SpokenBy = Who(speaker), Text = text };
 
-    /// <summary>A way on that is no choice. A null target ends the dialogue.</summary>
-    static DialogueOption Link(DialogueSection from, DialogueSection to, params MissNode[] conditions) => Choice(from, "", to, conditions);
-
-    static DialogueOption Choice(DialogueSection from, string text, DialogueSection to, params MissNode[] conditions) {
-        var option = new DialogueOption { Text = text, TargetSectionId = to?.Id ?? "" };
+    static LegacyDialogueOption OldOption(LegacyDialogueSection from, string text, LegacyDialogueSection to, params MissNode[] conditions) {
+        var option = new LegacyDialogueOption { Text = text, TargetSectionId = to?.Id ?? "" };
         foreach (var condition in conditions) option.Conditions.Add(condition);
         from.Options.Add(option);
         return option;
-    }
-
-    static SpeakProbeCondition Needs(BlackboardEntry entry, int atLeast) {
-        var condition = new SpeakProbeCondition { AtLeast = atLeast };
-        Bind(condition.Value, entry);
-        return condition;
     }
 
     static BlackboardEntry Entry(string name, Variant.Type type, Variant value)

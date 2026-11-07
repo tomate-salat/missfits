@@ -20,108 +20,101 @@ without it.
 
 1. In the FileSystem dock, *New Resource… → Dialogue*, and double-click it: it opens in the
    *Misspeak* dock.
-2. *Add section*. It comes with one empty line: click the line and write its speaker and text in
-   the Inspector. *+ line* adds the next one.
-3. Drag from the port beside *new option* onto another section — or onto empty canvas, which makes
-   one. Click the new row and give it a text to turn it into a choice for the player.
-4. Add a `DialogueRunner` to your scene, assign the dialogue and tick *Autostart*. Instance
+2. Press **Space** on the graph (or *Add…*) and pick *Entry*: where the dialogue starts.
+3. Drag from the entry's port onto empty canvas and pick *Line*. Type what is said; **Enter**
+   starts the next line right below. Double-click the name in a line's header to say who speaks.
+4. Add a *Choice* below the last line, type its options, and drag from each option's port to
+   what it leads to.
+5. Add a `DialogueRunner` to your scene, assign the dialogue and tick *Autostart*. Instance
    `addons/misspeak/ui/dialogue_box.tscn` once in the level: it shows every runner's dialogue.
 
 ## How a dialogue works
 
-A `Dialogue` is made of **sections**. A `DialogueSection` is a stretch that runs straight through —
-in a graph, one box — and consists of:
+A `Dialogue` is made of **steps**, one box each, and **checks**, which decide what is said,
+offered and taken.
 
-- **lines**, spoken one after the other;
-- **options**, the ways on to other sections once the lines are through.
+- **Stacks.** Steps hang under each other; a stack runs top to bottom. A talk without branches
+  is one stack and needs no wire at all.
+- **Wires are detours.** A wire runs off to another step; once nothing follows there, the dialogue
+  comes back and carries on below the step the wire left from. At every step: the step itself,
+  then its wire, then what hangs below it.
+- **The end.** The dialogue ends at an *End* step, or when there is nothing left to come back to.
 
-Wires are only needed where a dialogue branches or jumps. A talk without choices is one section.
+| Step | What it does | Its wires |
+|---|---|---|
+| **Entry** | where the dialogue can be started, by name; one is marked ▶ as the start | a detour before the stack below |
+| **Line** | speaker and text; shown, and the dialogue waits for the player | a detour after the line |
+| **Action** | runs one `ActionNode` until it no longer returns Running; several are a stack | a detour after it |
+| **Choice** | offers its options whose checks hold, and waits for a pick | each option's detour |
+| **Branch** | takes the first case whose checks hold, else *otherwise*; then carries on below — an "if" in the stack | each case's detour, and *otherwise* |
+| **End** | ends the whole dialogue at once | – |
+| **Leave choice** | carries on below the innermost choice that repeats | – |
 
-A `DialogueLine` has:
+A line right above a choice is shown together with the choice. A choice with nothing to offer is
+skipped. A choice has a **mode**:
 
-- a **speaker** (`SpokenBy`) and a **text** — either may be empty. A speaker is a `DialogueSpeaker`
-  resource of its own, saved as a `.tres` and shared by every dialogue they speak in;
-- **actions**, which run on reaching the line, *before* its text is shown: top to bottom, each
-  until it no longer returns Running;
-- **conditions**: a line whose conditions do not hold is skipped, actions and all.
+- *once*: pick, take the detour, carry on below the choice.
+- *repeat*: after the detour, the same choice again — a hub. The way out is an *End* or a
+  *Leave choice*; the editor warns when a repeating choice has neither within reach.
+- *until all picked*: like *repeat*, but options picked are not offered again; with none left,
+  the dialogue carries on below.
 
-A `DialogueOption` with a text is a **choice** for the player; one without is just where the
-dialogue goes next. It may have **conditions** and only counts while they hold.
+**Checks** are boxes of their own, wired dashed into inputs on the left of what they decide on.
+A dashed wire never leads anywhere — it only hands a check over.
 
-What happens in a section:
+| Wired into … | means |
+|---|---|
+| an option | is it offered? |
+| a line | is it said? A line skipped skips its detour too |
+| a case of a branch | is that the way on? |
 
-1. Each line in turn: its actions run, then its text is shown and the dialogue waits for the
-   player to carry on. A line without text just runs its actions.
-2. With the last line, the choices whose conditions hold are offered, and the dialogue waits for
-   the player to pick one.
-3. With no choice on offer, the player carries on past the last line and the dialogue takes the
-   first option without text whose conditions hold.
-4. An option that leads nowhere — or no option at all — ends the dialogue.
-
-An option can also **lead back** (`Back`): to the section in which the player last made a choice,
-which starts over. Sections passed through without a choice are skipped on the way back. With no
-choice made yet, it goes back to the section the dialogue was started in, and ends only when it is
-still there.
-
-A section in which nothing is said moves on by itself. That makes it a branch (the first option
-whose conditions hold is taken) or simply a place to run actions.
+A **condition** holds when its `ConditionNode` returns Success. Several checks on one input all have
+to hold. A **combination** joins checks as *all of* (a sequence), *one of* (a selector) or *none
+of*; combinations nest, and one check can feed many inputs.
 
 Texts may name blackboard entries in braces: `You have {gold} coins.`
 
 ## The editor
 
-- **Sections** are boxes. The one marked ▶ is where the dialogue starts; right-click a section to
-  start there instead, to add a line or an option, or to delete it.
-- **Lines** are the upper rows, as *Speaker: text*. Right-click one to move it, delete it, or add
-  an **action** or a **condition** — which opens the node picker shared with the other Missfits
-  editors. They show below their line, set in: *if …* for conditions, *▸ …* for actions.
-- **Options** are the lower rows, each with a port on the right and a wire to where it leads:
-  *“text” → Section* for a choice, *→ Section* for the way on by itself, *→ end* for one that ends
-  the dialogue. Right-click one to move it, delete it, or add a condition.
-- **Wires.** Drag from the last, faint port to add an option; drag from an option's own port to
-  lead it somewhere else. Dropping a wire on empty canvas makes a new section there. Right-click
-  a wire and choose *Delete wire* to remove it; its option stays and then ends the dialogue.
-- **Reroutes** lead a wire around the boxes: double-click a wire, or right-click it. They work as
-  in Misstate, turning round when they lead back to the left.
-- **Ports** are reroutes without the wire that leaves them, drawn as an arrow running into a bar.
-  Right-click a wire and choose *Add port to this wire*, or right-click a reroute to hide its
-  wire. Put one next to the option, and a long wire across the graph becomes a short one; the
-  option's row still says where it leads. Double-click a port to go there; drag from its right end
-  to lead it elsewhere.
-- **Where it leads.** Picking an option — or selecting a port or reroute — puts a thin outline
-  around the section it leads to.
-- **Leading back.** Right-click an option and tick *Lead back*: instead of following a wire it
-  returns to the section in which the player last made a choice — the menu this branch was picked
-  from, or with none yet the section the dialogue started in — which then starts over. Its row reads *↩ back* and has no wire. This is what keeps a hub
-  with many branches from growing a wire back for each. It is never assumed: an option without a
-  target that does not lead back ends the dialogue.
-- **Selecting** a section or a row shows exactly that in the Inspector, which is where texts,
-  speakers and parameters are edited.
-- **Speakers.** A line's speaker is a dropdown of every speaker file in the project. *New
-  speaker…* saves a new one, named after its file; the button beside the dropdown shows the
-  speaker in the Inspector, where renaming them renames them in every dialogue. A speaker marked
-  *only in this dialogue* is kept inside it — save it to a file from the Inspector to share it.
-  Dialogues from before speakers were resources name them instead; opening one in the editor
-  turns each name into a speaker, and the dialogue then wants saving.
-- **Blackboard.** The dialogue's entries sit beside the graph; parameters of actions and
-  conditions link to them in the Inspector, and texts name them in `{braces}`.
-- **⚠** names what is wrong: an option that leads to a section that is gone, a line that says and
-  does nothing, a link to an entry that no longer exists.
+- **Adding.** Space on the graph, *Add…* in the toolbar, or a wire dropped on empty canvas opens
+  a search of every kind of step, action and condition. A wire from a step offers steps, one from
+  a check input offers checks — and what you pick is wired up.
+- **Stacking.** Drop a box close below another and it snaps in there, taking its place in the
+  stack. Drag a box out of a stack and it takes what hangs below it along; the stack above closes.
+  An *End* or *Leave choice* takes nothing below it.
+- **Typing.** Double-click a line's text, an option, an entry's name or a line's speaker — or F2 on
+  what is picked. **Enter** keeps it (in a line, it also starts the next line below), Shift+Enter
+  breaks the line, Escape drops it, clicking elsewhere keeps it. A speaker typed by name is the
+  dialogue's speaker of that name, else the project's speaker file of that name, else a new
+  speaker kept in the dialogue.
+- **Wires.** Drag from a port to a step to wire it; drag a wire's end off to remove it. Drag a
+  check's port onto an input to hand it over; right-click a dashed wire to delete it. *+ option*
+  and *+ case* add rows; right-click a row to move or delete it.
+- **Reroutes and ports** lead a wire around the boxes: double-click a wire, or right-click it. A
+  port hides its wire and names its target; double-click it to go there.
+- **Actions and conditions.** Pick the box: the Inspector shows its node's parameters, which link
+  to the blackboard beside the graph. Double-click an action, or right-click a box, to change what
+  it holds.
+- **Ctrl+D** duplicates; wires and stacks among the copies stay among them. **Delete** deletes,
+  closing the stack; with an option or a case picked, it deletes that row.
+- **⚠** names what is wrong: a wire to a step that is gone, a case that is never taken, a
+  repeating choice without a way out, a link to an entry that no longer exists.
 
 Every edit in the graph is one undo step. *Save* writes the dialogue; the dock title carries a `*`
 while it has unsaved edits, and *Revert* goes back to the file.
 
+**Dialogues from before steps** — made of sections of lines and options — are turned into steps
+when they are loaded, and play as they did: each section a stack, its options a choice or a
+branch, an option that led back a wire to where the choice was made. The editor marks such a
+dialogue unsaved; saving it writes the new form.
+
 ## Live debugging
 
-Open a dialogue, run the game, and the graph shows where the dialogue is: the section it is in gets
-an amber outline, the others fade, and the line it is at — on show, or still running its actions —
-is tinted. The way the dialogue came is green, from where the player last did something: through
-any sections it passed by itself, so a choice that went through a branch is drawn all the way. The
-options out of the current section are amber with dots travelling along them. While a game runs,
-the wire behind a port is drawn as well. An option that leads back draws no wire: while the
-dialogue is in its section, its row reads *↩ back to Hub* in amber and that section gets a thin
-amber outline; once it was taken, the row is green. Between talks the graph looks as it does while
-editing.
+Open a dialogue, run the game, and the graph shows where the dialogue is: the step it is at gets
+an amber outline and the others fade; an action that is still running is tinted. The wires taken
+since the player last did something are green; while a choice waits, its options' wires are amber
+with dots travelling along them. While a game runs, the wire behind a port is drawn as well.
+Between talks the graph looks as it does while editing.
 
 Only the dialogue open in the dock sends anything, and only when something changed. With nothing
 open, the dock opens the dialogue the game is playing. When several runners play the same dialogue,
@@ -188,8 +181,8 @@ which leave out the runner — and call the runner's `Advance()` and `Choose(ind
 | Member | |
 |---|---|
 | `Start()` | plays the runner's dialogue from its start; one under way is cancelled first. Takes no arguments, so a signal can call it |
-| `StartAt(section)` | the same, from the section of that name — bind the name when connecting a signal |
-| `StartDialogue(dialogue, section = "")` | plays the given dialogue, which becomes the runner's, from its start or from the named section |
+| `StartAt(entry)` | the same, from the entry of that name — bind the name when connecting a signal |
+| `StartDialogue(dialogue, entry = "")` | plays the given dialogue, which becomes the runner's, from its start or from the named entry |
 | `Advance()` | carries on after a line without choices |
 | `Choose(index)` | picks one of the choices offered |
 | `Cancel()` | ends the dialogue where it is |
@@ -221,22 +214,22 @@ name a particular one.
 
 ```csharp
 var smith = GD.Load<DialogueSpeaker>("res://speakers/smith.tres");
-
-var ask = new DialogueSection { Name = "Ask" };
-ask.Lines.Add(new DialogueLine { SpokenBy = smith, Text = "Welcome." });
-ask.Lines.Add(new DialogueLine { SpokenBy = smith, Text = "What do you need?" });
-
-var sword = new DialogueSection { Name = "Sword" };
-sword.Lines.Add(new DialogueLine { SpokenBy = smith, Text = "A fine blade. {gold} coins." });
-
-ask.Options.Add(new DialogueOption { Text = "A sword.", TargetSectionId = sword.Id });
-ask.Options.Add(new DialogueOption { Text = "Nothing." });
-
 var dialogue = new Dialogue();
-dialogue.Sections.Add(ask);
-dialogue.Sections.Add(sword);
+
+// A stack: each step names the one that hangs below it.
+var blade = new DialogueLine { SpokenBy = smith, Text = "A fine blade. {gold} coins." };
+var choice = new DialogueChoice {
+    Options = [new DialogueOption { Text = "A sword.", Wire = blade.Id }, new DialogueOption { Text = "Nothing." }],
+};
+var ask = new DialogueLine { SpokenBy = smith, Text = "What do you need?", Below = choice.Id };
+var welcome = new DialogueLine { SpokenBy = smith, Text = "Welcome.", Below = ask.Id };
+var entry = new DialogueEntry { Name = "Smith", Below = welcome.Id };
+
+foreach (var step in new DialogueStep[] { entry, welcome, ask, choice, blade }) dialogue.Steps.Add(step);
 runner.StartDialogue(dialogue);
 ```
+
+Checks go into `Dialogue.Checks` and are named by id in `ConditionIds` of lines, options and cases.
 
 ## Tests
 

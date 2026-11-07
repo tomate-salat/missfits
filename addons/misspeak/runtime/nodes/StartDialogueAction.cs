@@ -14,9 +14,9 @@ public partial class StartDialogueAction : ActionNode {
     [Export]
     public Dialogue Dialogue { get; set; }
 
-    /// <summary>Name of the section to start at. Left empty, it is the dialogue's start section.</summary>
+    /// <summary>Name of the entry to start at. Left empty, it is the dialogue's start entry.</summary>
     [Export]
-    public string Section { get; set; } = "";
+    public string Entry { get; set; } = "";
 
     /// <summary>
     /// The <see cref="DialogueRunner"/> to play it on, from the actor. Left empty, it is the first
@@ -36,7 +36,7 @@ public partial class StartDialogueAction : ActionNode {
 
     public override void BeforeRun(MissContext ctx) {
         _runner = DialogueRunner.Find(ctx.Actor, Runner);
-        _started = _runner != null && _runner.StartDialogue(Dialogue, Section);
+        _started = _runner != null && _runner.StartDialogue(Dialogue, Entry);
     }
 
     protected override MissStatus Run(MissContext ctx) {

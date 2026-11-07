@@ -2,36 +2,35 @@ using System.Collections.Generic;
 using System.Linq;
 using Godot;
 using Misscore;
+using Misspeak.Legacy;
 
 namespace Misspeak;
 
 /// <summary>
-/// An authored dialogue, saved as a single <c>.tres</c>: sections of lines, and the options that
-/// lead from one section to the next. This is a definition: it is never run directly, and any
-/// number of runners may play it, each on its own copy.
+/// An authored dialogue, saved as a single <c>.tres</c>: steps that hang under each other in stacks
+/// and lead elsewhere by wires, and the checks that decide what is said, offered and taken. This is
+/// a definition: it is never run directly, and any number of runners may play it, each on its own
+/// copy.
 /// </summary>
 [GlobalClass, Tool]
 public partial class Dialogue : MissResource, IBlackboardSource {
     [Export]
-    public Godot.Collections.Array<DialogueSection> Sections { get; set; } = [];
+    public Godot.Collections.Array<DialogueStep> Steps { get; set; } = [];
+
+    /// <summary>The conditions and combinations that lines, options and cases name by id.</summary>
+    [Export]
+    public Godot.Collections.Array<DialogueCheck> Checks { get; set; } = [];
 
     /// <summary>Waypoints for the wires of a graph editor. See <see cref="Destination"/>.</summary>
     [Export]
     public Godot.Collections.Array<MissReroute> Reroutes { get; set; } = [];
 
-    /// <summary>The section a dialogue starts with. Left empty, it is the first one.</summary>
+    /// <summary>The entry a dialogue starts at. Left empty, it is the first entry.</summary>
     [Export]
-    public string StartSectionId { get; set; } = "";
+    public string StartId { get; set; } = "";
 
     [Export(PropertyHint.MultilineText)]
     public string Description { get; set; } = "";
-
-    /// <summary>
-    /// The speakers a dialogue listed before speakers were resources of their own. Only ever read
-    /// from an older file — private, so it is filled in when one is loaded but never saved again —
-    /// and used up by <see cref="UpgradeSpeakers"/>.
-    /// </summary>
-    Godot.Collections.Array<DialogueSpeaker> Speakers { get; set; } = [];
 
     /// <summary>
     /// On, a line is translated with its speaker as the translation context, so the same words can
@@ -48,84 +47,91 @@ public partial class Dialogue : MissResource, IBlackboardSource {
     [Export]
     public Godot.Collections.Array<BlackboardEntry> Blackboard { get; set; } = [];
 
-    public DialogueSection StartSection => FindSection(StartSectionId) ?? Sections.FirstOrDefault(s => s != null);
+    // What a dialogue from before steps holds. Not exported: filled in when an older file is loaded,
+    // never saved again, and used up by Upgrade.
+    internal Godot.Collections.Array<LegacyDialogueSection> Sections { get; set; } = [];
+    internal string StartSectionId { get; set; } = "";
+    internal Godot.Collections.Array<DialogueSpeaker> Speakers { get; set; } = [];
 
-    public DialogueSection FindSection(string id) {
+    public override void _ValidateProperty(Godot.Collections.Dictionary property) {
+        if (property["name"].AsString() is nameof(Blackboard) or nameof(StartId) or nameof(Reroutes) or nameof(Steps) or nameof(Checks)) {
+            property["usage"] = (int) PropertyUsageFlags.Storage;
+        }
+    }
+
+    // ---- finding ---------------------------------------------------------------------------
+
+    public DialogueStep FindStep(string id) {
         if (string.IsNullOrEmpty(id)) return null;
-        foreach (var section in Sections) {
-            if (section?.Id == id) return section;
+        foreach (var step in Steps) {
+            if (step?.Id == id) return step;
+        }
+        return null;
+    }
+
+    public DialogueCheck FindCheck(string id) {
+        if (string.IsNullOrEmpty(id)) return null;
+        foreach (var check in Checks) {
+            if (check?.Id == id) return check;
         }
         return null;
     }
 
     public MissReroute FindReroute(string id) => MissReroute.Find(Reroutes, id);
 
-    /// <summary>
-    /// The section an option's target stands for: the section of that id, or the one at the end of
-    /// the reroutes that start there. Null when the id names nothing, or the reroutes end nowhere
-    /// or run in a circle.
-    /// </summary>
-    public DialogueSection Destination(string targetId) => FindSection(MissReroute.Resolve(Reroutes, targetId));
+    /// <summary>Where a wire leads, through any reroutes: a step, or null when it leads nowhere.</summary>
+    public DialogueStep Destination(string wire) => FindStep(MissReroute.Resolve(Reroutes, wire));
 
-    public DialogueSection FindSectionByName(string name) {
-        foreach (var section in Sections) {
-            if (section != null && section.Name == name) return section;
-        }
-        return null;
-    }
+    public IEnumerable<DialogueEntry> Entries => Steps.OfType<DialogueEntry>();
 
-    /// <summary>The speakers its lines point at, each once, in the order they first speak.</summary>
-    public List<DialogueSpeaker> SpeakersUsed() {
-        UpgradeSpeakers();
-        return [.. Sections.Where(s => s != null).SelectMany(s => s.Lines).Select(l => l?.SpokenBy).Where(s => s != null).Distinct()];
-    }
+    /// <summary>The entry the dialogue starts at: the one marked, else the first.</summary>
+    public DialogueEntry StartEntry => FindStep(StartId) as DialogueEntry ?? Entries.FirstOrDefault();
+
+    public DialogueEntry FindEntryNamed(string name) => Entries.FirstOrDefault(entry => entry.Name == name);
+
+    /// <summary>The step that <paramref name="step"/> hangs under, or null when it tops its stack.</summary>
+    public DialogueStep Above(DialogueStep step)
+        => step == null ? null : Steps.FirstOrDefault(other => other != null && other.Below == step.Id && other.TakesBelow);
+
+    public IEnumerable<DialogueLine> Lines => Steps.OfType<DialogueLine>();
+
+    // ---- older files -----------------------------------------------------------------------
 
     /// <summary>
-    /// Brings a dialogue from an older file up to date: each line that named its speaker gets the
-    /// speaker the dialogue listed under that name, or a new one when it listed none. Lines that
-    /// named the same one share it. True when anything changed — the dialogue then wants saving.
-    /// Does nothing to a dialogue that is up to date, so it is safe to call whenever.
+    /// Brings a dialogue from an older file up to date in memory: sections become stacks of steps,
+    /// speakers that were names become speakers. True when anything changed — the editor then wants
+    /// it saved.
     /// </summary>
-    public bool UpgradeSpeakers() {
-        var byName = new Dictionary<string, DialogueSpeaker>();
-        foreach (var speaker in Speakers) {
-            if (!string.IsNullOrEmpty(speaker?.Name)) byName.TryAdd(speaker.Name, speaker);
-        }
-
-        var changed = Speakers.Count > 0;
-        foreach (var line in Sections.Where(s => s != null).SelectMany(s => s.Lines)) {
-            var name = line?.TakeOldSpeakerName();
-            if (string.IsNullOrEmpty(name)) continue;
-
+    public bool Upgrade() {
+        var changed = LegacyUpgrade.Speakers(this);
+        if (Sections.Any(section => section != null)) {
+            LegacyUpgrade.Sections(this);
             changed = true;
-            if (line.SpokenBy != null) continue;
-            if (!byName.TryGetValue(name, out var speaker)) byName[name] = speaker = new DialogueSpeaker { Name = name };
-            line.SpokenBy = speaker;
         }
-        Speakers.Clear();
+        Sections.Clear();
+        StartSectionId = "";
         return changed;
     }
 
-    public override void _ValidateProperty(Godot.Collections.Dictionary property) {
-        if (property["name"].AsString() is nameof(Blackboard) or nameof(StartSectionId) or nameof(Reroutes)) {
-            property["usage"] = (int) PropertyUsageFlags.Storage;
-        }
+    public List<DialogueSpeaker> SpeakersUsed() {
+        Upgrade();
+        return [.. Lines.Select(line => line.SpokenBy).Where(speaker => speaker != null).Distinct()];
     }
 
-    /// <summary>The context a line's text is translated in: its speaker if the dialogue says so, else none.</summary>
     public string ContextOf(DialogueLine line) => SpeakerAsTranslationContext ? line?.SpokenBy?.Name ?? "" : "";
 
-    /// <summary>Every node the dialogue holds: what its lines run and check, and what its options check.</summary>
+    // ---- nodes -----------------------------------------------------------------------------
+
+    /// <summary>Every action and condition node of the dialogue, with what they hold.</summary>
     public IEnumerable<MissNode> AllNodes() {
-        foreach (var section in Sections) {
-            if (section == null) continue;
-            foreach (var line in section.Lines) {
-                if (line == null) continue;
-                foreach (var node in line.Actions.Concat(line.Conditions).SelectMany(Walk)) yield return node;
+        foreach (var step in Steps) {
+            if (step is DialogueAction { Action: { } action }) {
+                foreach (var node in Walk(action)) yield return node;
             }
-            foreach (var option in section.Options) {
-                if (option == null) continue;
-                foreach (var node in option.Conditions.SelectMany(Walk)) yield return node;
+        }
+        foreach (var check in Checks) {
+            if (check is DialogueCondition { Condition: { } condition }) {
+                foreach (var node in Walk(condition)) yield return node;
             }
         }
     }
@@ -140,46 +146,118 @@ public partial class Dialogue : MissResource, IBlackboardSource {
 
     IEnumerable<IBbParamHost> IBlackboardSource.ParamHosts() => AllNodes();
 
-    /// <summary>
-    /// Gives every node that has none an id. The blackboard editor tells nodes apart by it, and a node
-    /// created in the Inspector starts without one.
-    /// </summary>
     public void EnsureNodeIds() {
         foreach (var node in AllNodes()) node.EnsureId();
     }
 
+    // ---- checking --------------------------------------------------------------------------
+
+    /// <summary>The wires that leave a step, each with the name of the port it leaves by.</summary>
+    public static IEnumerable<(string Port, string Wire)> WiresOf(DialogueStep step) {
+        switch (step) {
+            case DialogueChoice choice:
+                foreach (var option in choice.Options) {
+                    if (option != null) yield return ($"option:{option.Id}", option.Wire);
+                }
+                break;
+            case DialogueBranch branch:
+                foreach (var @case in branch.Cases) {
+                    if (@case != null) yield return ($"case:{@case.Id}", @case.Wire);
+                }
+                yield return ("else", branch.ElseWire);
+                break;
+            case { HasWire: true }:
+                yield return ("wire", step.Wire);
+                break;
+        }
+    }
+
+    /// <summary>The check ids a step's lines, options or cases name.</summary>
+    public static IEnumerable<string> CheckIdsOf(DialogueStep step) => step switch {
+        DialogueLine line => line.ConditionIds,
+        DialogueChoice choice => choice.Options.Where(o => o != null).SelectMany(o => o.ConditionIds),
+        DialogueBranch branch => branch.Cases.Where(c => c != null).SelectMany(c => c.ConditionIds),
+        _ => [],
+    };
+
+    /// <summary>The steps reachable from <paramref name="starts"/> by stacks and wires.</summary>
+    public HashSet<DialogueStep> Reachable(IEnumerable<string> starts) {
+        var seen = new HashSet<DialogueStep>();
+        var todo = new Stack<DialogueStep>(starts.Select(Destination).Where(s => s != null));
+        while (todo.Count > 0) {
+            var step = todo.Pop();
+            if (!seen.Add(step)) continue;
+            if (step.TakesBelow && FindStep(step.Below) is { } below) todo.Push(below);
+            foreach (var (_, wire) in WiresOf(step)) {
+                if (Destination(wire) is { } next) todo.Push(next);
+            }
+        }
+        return seen;
+    }
+
+    /// <summary>
+    /// Whether a choice that repeats has no way out: neither an end nor a leave can be reached from
+    /// its options. One that repeats until all are picked always has one.
+    /// </summary>
+    public bool IsTrapped(DialogueChoice choice)
+        => choice?.Mode == ChoiceMode.Repeat
+           && !Reachable(choice.Options.Where(o => o != null).Select(o => o.Wire)).Any(step => step is DialogueEnd or DialogueLeave);
+
+    /// <summary>Whether wiring <paramref name="input"/> into <paramref name="combination"/> would make it depend on itself.</summary>
+    public bool WouldLoop(DialogueCombination combination, string input) {
+        var todo = new Stack<string>([input]);
+        var seen = new HashSet<string>();
+        while (todo.Count > 0) {
+            var id = todo.Pop();
+            if (id == combination.Id) return true;
+            if (!seen.Add(id) || FindCheck(id) is not DialogueCombination inner) continue;
+            foreach (var next in inner.InputIds) todo.Push(next);
+        }
+        return false;
+    }
+
     public string[] Validate() {
         var problems = new List<string>();
-        if (!Sections.Any(s => s != null)) {
-            problems.Add("The dialogue has no sections.");
+        if (!Steps.Any(s => s != null)) {
+            problems.Add("The dialogue has no steps.");
             return [.. problems];
         }
-        if (!string.IsNullOrEmpty(StartSectionId) && FindSection(StartSectionId) == null) {
-            problems.Add("The start section no longer exists.");
+        if (StartEntry == null) problems.Add("The dialogue has no entry to start at.");
+        else if (!string.IsNullOrEmpty(StartId) && FindStep(StartId) is not DialogueEntry) problems.Add("The start entry no longer exists.");
+
+        foreach (var step in Steps) {
+            if (step == null) continue;
+            var name = Describe(step);
+            if (!string.IsNullOrEmpty(step.Below) && FindStep(step.Below) == null) problems.Add($"{name}: what hung under it no longer exists.");
+            foreach (var (_, wire) in WiresOf(step)) {
+                if (!string.IsNullOrEmpty(wire) && Destination(wire) == null) problems.Add($"{name}: a wire leads to a step that no longer exists, or a reroute that ends nowhere.");
+            }
+            foreach (var id in CheckIdsOf(step)) {
+                if (FindCheck(id) == null) problems.Add($"{name}: names a condition that no longer exists.");
+            }
+            switch (step) {
+                case DialogueAction { Action: null }:
+                    problems.Add($"{name}: has no action.");
+                    break;
+                case DialogueChoice choice when !choice.Options.Any(o => o != null):
+                    problems.Add($"{name}: has no options.");
+                    break;
+                case DialogueChoice choice when IsTrapped(choice):
+                    problems.Add($"{name}: repeats, and no end or leave can be reached from it.");
+                    break;
+                case DialogueBranch branch when branch.Cases.Any(c => c != null && c.ConditionIds.Count == 0):
+                    problems.Add($"{name}: a case without conditions is never taken.");
+                    break;
+            }
         }
-
-        var number = 0;
-        foreach (var section in Sections) {
-            number++;
-            if (section == null) continue;
-            var name = string.IsNullOrEmpty(section.Name) ? $"section #{number}" : section.Name;
-
-            for (var i = 0; i < section.Options.Count; i++) {
-                var option = section.Options[i];
-                if (option == null) problems.Add($"{name}: option #{i + 1} is empty.");
-                else if (!option.Back && !string.IsNullOrEmpty(option.TargetSectionId) && Destination(option.TargetSectionId) == null) {
-                    problems.Add($"{name}: option #{i + 1} leads nowhere — to a section that no longer exists, or a reroute that ends nowhere.");
-                }
-            }
-            for (var i = 0; i < section.Lines.Count; i++) {
-                var line = section.Lines[i];
-                if (line == null) problems.Add($"{name}: line #{i + 1} is empty.");
-                else if (string.IsNullOrEmpty(line.Text) && !line.Actions.Any(a => a != null)) {
-                    problems.Add($"{name}: line #{i + 1} says nothing and does nothing.");
-                }
-            }
-            if (!section.Lines.Any(l => l != null) && !section.Options.Any(o => o != null)) {
-                problems.Add($"{name}: has no lines and leads nowhere.");
+        foreach (var check in Checks) {
+            switch (check) {
+                case DialogueCondition { Condition: null }:
+                    problems.Add("A condition box has no condition.");
+                    break;
+                case DialogueCombination combination when combination.InputIds.Any(id => FindCheck(id) == null):
+                    problems.Add("A combination names a condition that no longer exists.");
+                    break;
             }
         }
 
@@ -190,7 +268,17 @@ public partial class Dialogue : MissResource, IBlackboardSource {
         return [.. problems];
     }
 
-    /// <summary>Parameters of <paramref name="node"/> linked to entries that are gone or of the wrong type.</summary>
+    static string Describe(DialogueStep step) => step switch {
+        DialogueEntry entry => $"entry '{entry.Name}'",
+        DialogueLine line => $"line '{Shorten(line.Text)}'",
+        DialogueAction action => $"action '{action}'",
+        DialogueChoice => "a choice",
+        DialogueBranch => "a branch",
+        _ => step.GetType().Name,
+    };
+
+    static string Shorten(string text) => text.Length <= 30 ? text : text[..30] + "…";
+
     public IEnumerable<string> LinkProblems(MissNode node) {
         if (node == null) yield break;
         foreach (var (member, param) in node.BlackboardParams()) {
@@ -208,23 +296,23 @@ public partial class Dialogue : MissResource, IBlackboardSource {
         }
     }
 
-    /// <summary>
-    /// Every text of the dialogue that is shown to the player, with the context it is translated in:
-    /// speakers, lines and choices, each once. This is what goes into a translation template.
-    /// </summary>
+    // ---- translation -----------------------------------------------------------------------
+
     public IEnumerable<(string Text, string Context)> TranslatableTexts() {
-        UpgradeSpeakers();
+        Upgrade();
         var seen = new HashSet<(string, string)>();
-        foreach (var section in Sections) {
-            if (section == null) continue;
-            foreach (var line in section.Lines) {
-                if (line == null) continue;
-                var speaker = line.SpokenBy?.Name;
-                if (!string.IsNullOrEmpty(speaker) && seen.Add((speaker, ""))) yield return (speaker, "");
-                if (!string.IsNullOrEmpty(line.Text) && seen.Add((line.Text, ContextOf(line)))) yield return (line.Text, ContextOf(line));
-            }
-            foreach (var option in section.Options) {
-                if (option != null && option.IsChoice && seen.Add((option.Text, ""))) yield return (option.Text, "");
+        foreach (var step in Steps) {
+            switch (step) {
+                case DialogueLine line:
+                    var speaker = line.SpokenBy?.Name;
+                    if (!string.IsNullOrEmpty(speaker) && seen.Add((speaker, ""))) yield return (speaker, "");
+                    if (!string.IsNullOrEmpty(line.Text) && seen.Add((line.Text, ContextOf(line)))) yield return (line.Text, ContextOf(line));
+                    break;
+                case DialogueChoice choice:
+                    foreach (var option in choice.Options) {
+                        if (!string.IsNullOrEmpty(option?.Text) && seen.Add((option.Text, ""))) yield return (option.Text, "");
+                    }
+                    break;
             }
         }
     }

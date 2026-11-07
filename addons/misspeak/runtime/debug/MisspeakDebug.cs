@@ -28,22 +28,19 @@ public static class MisspeakDebug {
     static string SourcePath(MissRunner runner) => (runner as DialogueRunner)?.Dialogue?.ResourcePath;
 
     /// <summary>
-    /// The section the dialogue is in — empty while none is running — the line it is at, what it is
-    /// waiting for, the tick, and the option that led into the section — then every option taken
-    /// since the player last did something, and the section an option that leads back would go to.
+    /// The step the dialogue is at — empty while none is running — the line on show, what it is
+    /// waiting for, the tick, and every wire taken since the player last did something, each as
+    /// <c>step|port</c>.
     /// </summary>
     static RunnerDebugState? StateOf(MissRunner runner, int tick) {
         if (runner is not DialogueRunner { Instance: { } instance }) return null;
 
-        var sectionId = instance.Current?.Id ?? "";
-        var lineId = instance.ActiveLine?.Id ?? "";
+        var stepId = instance.Current?.Id ?? "";
+        var lineId = instance.CurrentLine?.Id ?? "";
         var waiting = (int) instance.Waiting;
-        var enteredBy = instance.EnteredBy?.Id ?? "";
+        string[] trail = [.. instance.Trail.Select(wire => $"{wire.Step}|{wire.Port}")];
 
-        string[] trail = [.. instance.Trail.Select(option => option.Id)];
-        var backTo = instance.BackTarget?.Id ?? "";
-
-        var frame = Encoding.UTF8.GetBytes($"{sectionId}|{lineId}|{waiting}|{string.Join(",", trail)}|{backTo}");
-        return new RunnerDebugState(frame, [sectionId, lineId, waiting, tick, enteredBy, trail, backTo]);
+        var frame = Encoding.UTF8.GetBytes($"{stepId}|{lineId}|{waiting}|{string.Join(",", trail)}");
+        return new RunnerDebugState(frame, [stepId, lineId, waiting, tick, trail]);
     }
 }

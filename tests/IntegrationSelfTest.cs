@@ -156,9 +156,9 @@ public partial class IntegrationSelfTest : Node {
 
     static Dialogue Greeting() {
         var dialogue = new Dialogue();
-        var section = new DialogueSection();
-        section.Lines.Add(new DialogueLine { Text = "Hello." });
-        dialogue.Sections.Add(section);
+        var line = new DialogueLine { Text = "Hello." };
+        dialogue.Steps.Add(new DialogueEntry { Name = "Greeting", Below = line.Id });
+        dialogue.Steps.Add(line);
         return dialogue;
     }
 

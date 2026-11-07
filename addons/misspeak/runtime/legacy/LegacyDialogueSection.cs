@@ -1,7 +1,7 @@
 using Godot;
 using Misscore;
 
-namespace Misspeak;
+namespace Misspeak.Legacy;
 
 /// <summary>
 /// A stretch of dialogue that runs straight through: <see cref="Lines"/> spoken one after the other,
@@ -14,8 +14,8 @@ namespace Misspeak;
 /// lines, or only silent ones — moves on by itself, which makes it a branch.
 /// </para>
 /// </summary>
-[GlobalClass, Tool]
-public partial class DialogueSection : MissResource {
+[Tool]
+public partial class LegacyDialogueSection : MissResource {
     /// <summary>Stable identity, which is what options refer to.</summary>
     [Export]
     public string Id { get; set; } = BlackboardEntry.NewId();
@@ -26,11 +26,11 @@ public partial class DialogueSection : MissResource {
 
     /// <summary>What is said and done, top to bottom.</summary>
     [Export]
-    public Godot.Collections.Array<DialogueLine> Lines { get; set; } = [];
+    public Godot.Collections.Array<LegacyDialogueLine> Lines { get; set; } = [];
 
     /// <summary>The ways on, considered top to bottom once the lines are through.</summary>
     [Export]
-    public Godot.Collections.Array<DialogueOption> Options { get; set; } = [];
+    public Godot.Collections.Array<LegacyDialogueOption> Options { get; set; } = [];
 
     /// <summary>Authored position in a graph editor. Storage only.</summary>
     [Export]

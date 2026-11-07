@@ -19,6 +19,10 @@ public partial class GraphRow : PanelContainer {
     [Signal]
     public delegate void MenuRequestedEventHandler(string kind, string id, Vector2 screenPosition);
 
+    /// <summary>The row was double-clicked, to work on what it shows — type into it, say. It was picked by the first click already.</summary>
+    [Signal]
+    public delegate void ActivatedEventHandler(string kind, string id);
+
     /// <summary>What sort of thing the row shows, in the words of the editor that made it.</summary>
     public string Kind { get; private set; } = "";
 
@@ -127,7 +131,8 @@ public partial class GraphRow : PanelContainer {
         if (@event is not InputEventMouseButton { Pressed: true } click) return;
 
         if (click.ButtonIndex == MouseButton.Left) {
-            EmitSignal(SignalName.Picked, Kind, Id);
+            if (click.DoubleClick) EmitSignal(SignalName.Activated, Kind, Id);
+            else EmitSignal(SignalName.Picked, Kind, Id);
         }
         else if (click.ButtonIndex == MouseButton.Right) {
             EmitSignal(SignalName.Picked, Kind, Id);

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Godot;
 using Misscore;
 
 namespace Misspeak;
@@ -11,7 +12,7 @@ public enum DialogueWait {
     /// <summary>Nothing: no dialogue is running.</summary>
     Nothing,
 
-    /// <summary>The actions of the line that is next, which run before its text is shown.</summary>
+    /// <summary>An action that is still running.</summary>
     Actions,
 
     /// <summary>The player, to carry on after the line shown.</summary>
@@ -22,25 +23,24 @@ public enum DialogueWait {
 }
 
 /// <summary>
-/// One runner's private copy of a <see cref="Dialogue"/>: the cloned actions and conditions of every
-/// line and option, and where the dialogue is.
+/// One runner's private copy of a <see cref="Dialogue"/>: the cloned actions and conditions, and
+/// where the dialogue is.
+/// <para>
+/// It goes from step to step. Below a step is where it carries on; a wire is a detour, so before
+/// following one it notes what hangs below, and when a detour runs out it goes back to the latest
+/// note. A choice that repeats is noted as itself, with what was picked. With no note left, the
+/// dialogue is over.
+/// </para>
 /// </summary>
 public sealed partial class DialogueInstance {
-    sealed class RuntimeLine {
-        public DialogueLine Definition;
-        public MissNode[] Actions;
-        public MissNode[] Conditions;
-    }
+    /// <summary>The most steps worked through without waiting before the dialogue is taken to be going round in circles.</summary>
+    public const int StepBudget = 512;
 
-    sealed class RuntimeOption {
-        public DialogueOption Definition;
-        public MissNode[] Conditions;
-    }
-
-    sealed class RuntimeSection {
-        public DialogueSection Definition;
-        public RuntimeLine[] Lines;
-        public RuntimeOption[] Options;
+    /// <summary>Where to go back to: a step, or a choice that repeats, with the options already picked.</summary>
+    sealed class Note {
+        public DialogueStep Step;
+        public bool Repeats;
+        public readonly HashSet<string> Picked = [];
     }
 
     public Dialogue Definition { get; }
@@ -54,7 +54,7 @@ public sealed partial class DialogueInstance {
     /// <summary>The player has to pick; <see cref="Choices"/> holds the texts.</summary>
     public event Action<IReadOnlyList<string>> ChoicesOffered;
 
-    /// <summary>The dialogue is over: it ran out of sections, or was cancelled.</summary>
+    /// <summary>The dialogue is over: it ran out, reached an end, or was cancelled.</summary>
     public event Action Finished;
 
     /// <summary>
@@ -63,38 +63,24 @@ public sealed partial class DialogueInstance {
     /// </summary>
     public Func<string, string, string> Translate { get; set; } = (text, _) => text;
 
-    public bool Active => _current != null;
+    public bool Active { get; private set; }
 
-    /// <summary>The section the dialogue is in, as authored — or null while none is running.</summary>
-    public DialogueSection Current => _current?.Definition;
+    /// <summary>The step the dialogue is at, as authored — or null while none is running.</summary>
+    public DialogueStep Current { get; private set; }
 
     /// <summary>The line being shown, as authored — or null while none is.</summary>
-    public DialogueLine CurrentLine => _shown?.Definition;
+    public DialogueLine CurrentLine => _shown;
+
+    /// <summary>The choice on offer — or null while none is.</summary>
+    public DialogueChoice CurrentChoice => _offeredBy;
 
     /// <summary>
-    /// The line the dialogue is at: the one on show, or the one whose actions are running before it
-    /// is shown. Null while none is — between sections, or with choices on offer by themselves.
+    /// The wires taken since the player last did something, in order, each as the step it left and
+    /// the port it left by (see <see cref="Dialogue.WiresOf"/>). For live debugging.
     /// </summary>
-    public DialogueLine ActiveLine => _shown?.Definition
-                                      ?? (_current != null && Waiting == DialogueWait.Actions && _line < _current.Lines.Length ? _current.Lines[_line].Definition : null);
+    public IReadOnlyList<(string Step, string Port)> Trail => _trail;
 
-    /// <summary>
-    /// The option that brought the dialogue into its current section, as authored — or null when it
-    /// got there by being started. For live debugging.
-    /// </summary>
-    public DialogueOption EnteredBy { get; private set; }
-
-    /// <summary>
-    /// The options taken since the player last did something — carried on, or picked a choice — in
-    /// order: the one that act took, then those the dialogue took by itself through sections in
-    /// which nothing waits for the player. The last is <see cref="EnteredBy"/>. For live debugging.
-    /// </summary>
-    public IReadOnlyList<DialogueOption> Trail => _trail;
-
-    readonly List<DialogueOption> _trail = [];
-
-    /// <summary>The section an option that leads back would go to right now, or null when there is none.</summary>
-    public DialogueSection BackTarget => BackSection()?.Definition;
+    readonly List<(string Step, string Port)> _trail = [];
 
     public DialogueWait Waiting { get; private set; }
 
@@ -102,7 +88,7 @@ public sealed partial class DialogueInstance {
     public string Speaker { get; private set; } = "";
 
     /// <summary>The speaker of the line being shown, for all there is to know about them; or null.</summary>
-    public DialogueSpeaker SpeakerInfo => _shown?.Definition.SpokenBy;
+    public DialogueSpeaker SpeakerInfo => _shown?.SpokenBy;
 
     /// <summary>Text of the line being shown, or empty.</summary>
     public string Text { get; private set; } = "";
@@ -110,214 +96,255 @@ public sealed partial class DialogueInstance {
     /// <summary>The texts of the choices being offered, in order; empty unless waiting for a choice.</summary>
     public IReadOnlyList<string> Choices { get; private set; } = [];
 
-    /// <summary>This instance's copies of the actions of <paramref name="line"/>, in order.</summary>
-    public IReadOnlyList<MissNode> ActionsOf(DialogueLine line) {
-        if (line == null) return [];
-        foreach (var section in _sections.Values) {
-            foreach (var candidate in section.Lines) {
-                if (ReferenceEquals(candidate.Definition, line)) return candidate.Actions;
-            }
-        }
-        return [];
-    }
+    /// <summary>This instance's copy of the action of <paramref name="step"/>, or null.</summary>
+    public MissNode ActionOf(DialogueAction step) => step != null && _actions.TryGetValue(step.Id, out var action) ? action : null;
 
-    readonly Dictionary<string, RuntimeSection> _sections = [];
-    RuntimeSection _current;
+    /// <summary>Whether a check holds right now, for live debugging. Runs the conditions it takes.</summary>
+    public bool Holds(string checkId, MissContext ctx) => Check(checkId, ctx, 0);
 
-    /// <summary>The line whose turn it is, and whether its conditions were already found to hold.</summary>
-    int _line;
-    bool _lineAdmitted;
+    readonly Dictionary<string, MissNode> _actions = [];
+    readonly Dictionary<string, MissNode> _conditions = [];
+    readonly List<Note> _notes = [];
 
-    /// <summary>The action to run next, and whether it was left Running by the tick before.</summary>
-    int _action;
     bool _actionRunning;
+    DialogueLine _shown;
+    DialogueChoice _offeredBy;
+    Note _offeredNote;
+    List<DialogueOption> _offered = [];
 
-    /// <summary>The line on show, and the one that follows it — already admitted — or the end of the section.</summary>
-    RuntimeLine _shown;
-    int _next;
-
-    List<RuntimeOption> _offered = [];
+    /// <summary>Where to go once the line on show is carried on from.</summary>
+    DialogueStep _afterLine;
 
     DialogueInstance(Dialogue definition) {
         Definition = definition;
-        foreach (var section in definition.Sections) {
-            if (section == null || _sections.ContainsKey(section.Id)) continue;
-
-            _sections[section.Id] = new RuntimeSection {
-                Definition = section,
-                Lines = [.. section.Lines.Where(l => l != null).Select(line => new RuntimeLine {
-                    Definition = line,
-                    Actions = Clones(line.Actions),
-                    Conditions = Clones(line.Conditions),
-                })],
-                Options = [.. section.Options.Where(o => o != null).Select(option => new RuntimeOption {
-                    Definition = option,
-                    Conditions = Clones(option.Conditions),
-                })],
-            };
+        foreach (var step in definition.Steps) {
+            if (step is DialogueAction { Action: { } action } && !_actions.ContainsKey(step.Id)) _actions[step.Id] = action.CloneRuntime();
+        }
+        foreach (var check in definition.Checks) {
+            if (check is DialogueCondition { Condition: { } condition } && !_conditions.ContainsKey(check.Id)) _conditions[check.Id] = condition.CloneRuntime();
         }
     }
 
-    static MissNode[] Clones(IEnumerable<MissNode> nodes) => [.. nodes.Where(n => n != null).Select(n => n.CloneRuntime())];
-
     public static DialogueInstance Create(Dialogue definition) {
-        if (definition?.StartSection == null) return null;
+        if (definition == null) return null;
 
         // A dialogue from an older file is brought up to date in memory; the editor saves it so.
-        definition.UpgradeSpeakers();
-        return new DialogueInstance(definition);
+        definition.Upgrade();
+        return definition.StartEntry == null ? null : new DialogueInstance(definition);
     }
 
     /// <summary>
-    /// Begins the dialogue at its start section — or at the given one — and works on it right away,
-    /// so that the first line is there when this returns unless an action is still running. A
-    /// dialogue already under way is cancelled first. False when there is no such section.
+    /// Begins the dialogue at its start entry — or at the entry of that name — and works on it right
+    /// away, so that the first line is there when this returns unless an action is still running. A
+    /// dialogue already under way is cancelled first. False when there is no such entry.
     /// </summary>
-    public bool Start(MissContext ctx, string sectionId = null) {
-        var start = string.IsNullOrEmpty(sectionId) ? Definition.StartSection : Definition.FindSection(sectionId);
-        if (start == null || !_sections.TryGetValue(start.Id, out var section)) return false;
+    public bool Start(MissContext ctx, string entryName = null) {
+        var entry = string.IsNullOrEmpty(entryName) ? Definition.StartEntry : Definition.FindEntryNamed(entryName);
+        if (entry == null) return false;
 
         Cancel(ctx);
-        _startedIn = section;
-        Enter(section);
+        Active = true;
+        _trail.Clear();
+        Current = entry;
+        Waiting = DialogueWait.Actions;
         Started?.Invoke();
-        if (ReferenceEquals(_current, section)) Work(ctx);
+        if (Active && ReferenceEquals(Current, entry)) Work(ctx);
         return true;
     }
 
-    /// <summary>One tick: carries on with the actions of the line that is next, if the dialogue is waiting for them.</summary>
+    /// <summary>One tick: carries on with an action that was left running.</summary>
     public void Tick(MissContext ctx) {
         if (Active && Waiting == DialogueWait.Actions) Work(ctx);
     }
 
-    void Enter(RuntimeSection section) {
-        _current = section;
-        EnteredBy = null;
-        TurnTo(0, admitted: false);
-        Hide();
+    /// <summary>Goes on from <see cref="Current"/> until something waits for the player or a running action, or the dialogue ends.</summary>
+    void Work(MissContext ctx) {
+        for (var budget = StepBudget; budget > 0; budget--) {
+            if (!Active) return;
+
+            var step = Current;
+            if (step == null) {
+                if (!Back(ctx)) return;
+                continue;
+            }
+
+            switch (step) {
+                case DialogueEntry entry:
+                    Current = Detour(entry, "wire", entry.Wire);
+                    break;
+
+                case DialogueAction action:
+                    if (!Run(action, ctx)) return;
+                    Current = Detour(action, "wire", action.Wire);
+                    break;
+
+                case DialogueBranch branch:
+                    var taken = branch.Cases.FirstOrDefault(c => c != null && c.ConditionIds.Count > 0 && All(c.ConditionIds, ctx));
+                    Current = taken != null ? Detour(branch, $"case:{taken.Id}", taken.Wire) : Detour(branch, "else", branch.ElseWire);
+                    break;
+
+                case DialogueLine line:
+                    if (!All(line.ConditionIds, ctx)) {
+                        Current = Below(line);
+                        break;
+                    }
+                    if (string.IsNullOrEmpty(line.Text)) {
+                        Current = Detour(line, "wire", line.Wire);
+                        break;
+                    }
+                    Show(line, ctx);
+                    return;
+
+                case DialogueChoice choice:
+                    if (Offer(choice, null, null, ctx)) return;
+                    Current = Below(choice);
+                    break;
+
+                case DialogueEnd:
+                    End();
+                    return;
+
+                case DialogueLeave:
+                    Current = Leave();
+                    break;
+
+                default:
+                    Current = Below(step);
+                    break;
+            }
+        }
+
+        GD.PushWarning($"misspeak: '{Definition.ResourcePath}' went through {StepBudget} steps without waiting for anything; it is taken to go round in circles and ends.");
+        End();
     }
 
-    void TurnTo(int line, bool admitted) {
-        _line = line;
-        _lineAdmitted = admitted;
-        _action = 0;
+    DialogueStep Below(DialogueStep step) => step.TakesBelow ? Definition.FindStep(step.Below) : null;
+
+    /// <summary>Notes what hangs below <paramref name="from"/>, and returns where the wire leads — null when it leads nowhere, which goes back.</summary>
+    DialogueStep Detour(DialogueStep from, string port, string wire) {
+        var target = Definition.Destination(wire);
+        if (target == null) return Below(from);
+
+        if (Below(from) is { } below) _notes.Add(new Note { Step = below });
+        _trail.Add((from.Id, port));
+        return target;
+    }
+
+    /// <summary>Goes back to the latest note. False when there is none, which ends the dialogue, or when a choice is offered again.</summary>
+    bool Back(MissContext ctx) {
+        if (_notes.Count == 0) {
+            End();
+            return false;
+        }
+        var note = _notes[^1];
+        _notes.RemoveAt(_notes.Count - 1);
+        if (!note.Repeats) {
+            Current = note.Step;
+            return true;
+        }
+        var choice = (DialogueChoice) note.Step;
+        Current = choice;
+        if (Offer(choice, note, null, ctx)) return false;
+        Current = Below(choice);
+        return true;
+    }
+
+    /// <summary>Drops notes up to and including the innermost choice that repeats, and returns what hangs below it.</summary>
+    DialogueStep Leave() {
+        while (_notes.Count > 0) {
+            var note = _notes[^1];
+            _notes.RemoveAt(_notes.Count - 1);
+            if (note.Repeats) return Below(note.Step);
+        }
+        return null;
+    }
+
+    /// <summary>Runs an action as far as it goes. True once it is through.</summary>
+    bool Run(DialogueAction step, MissContext ctx) {
+        if (!_actions.TryGetValue(step.Id, out var action)) return true;
+
+        var resumed = _actionRunning;
+        if (!resumed) action.Begin(ctx);
+        var status = action.Execute(ctx);
+
+        // The action itself cancelled or restarted the dialogue. That interrupted it if it was being
+        // resumed; one begun on this very tick is closed here.
+        if (!Active || !ReferenceEquals(Current, step) || Waiting != DialogueWait.Actions) {
+            if (!resumed) {
+                if (status == MissStatus.Running) action.Interrupt(ctx);
+                else action.AfterRun(ctx);
+            }
+            _actionRunning = false;
+            return false;
+        }
+        if (status == MissStatus.Running) {
+            _actionRunning = true;
+            return false;
+        }
+
+        action.AfterRun(ctx);
         _actionRunning = false;
-        Waiting = DialogueWait.Actions;
+        return true;
+    }
+
+    /// <summary>
+    /// Shows a line. When a choice hangs right below it and it takes no detour, the choice is offered
+    /// along with it.
+    /// </summary>
+    void Show(DialogueLine line, MissContext ctx) {
+        Hide();
+        _shown = line;
+        _afterLine = null;
+        if (string.IsNullOrEmpty(line.Wire) && Below(line) is DialogueChoice choice && Offer(choice, null, line, ctx)) return;
+
+        Waiting = DialogueWait.Advance;
+        Fill(ctx);
+        Announce(line);
+    }
+
+    /// <summary>
+    /// Offers what of a choice holds — with <paramref name="line"/> on show, or by itself. False
+    /// when there is nothing to offer.
+    /// </summary>
+    bool Offer(DialogueChoice choice, Note note, DialogueLine line, MissContext ctx) {
+        var offered = choice.Options
+            .Where(o => o != null && !(choice.Mode == ChoiceMode.UntilAllPicked && note != null && note.Picked.Contains(o.Id)) && All(o.ConditionIds, ctx))
+            .ToList();
+        if (offered.Count == 0) return false;
+
+        if (line == null) Hide();
+        _shown = line;
+        _offeredBy = choice;
+        _offeredNote = note;
+        _offered = offered;
+        Current = choice;
+        Waiting = DialogueWait.Choice;
+        Fill(ctx);
+        Announce(line);
+        return true;
     }
 
     void Hide() {
         _shown = null;
+        _offeredBy = null;
+        _offeredNote = null;
         _offered = [];
         Speaker = "";
         Text = "";
         Choices = [];
     }
 
-    /// <summary>
-    /// Works through the section's lines from the one whose turn it is: skips those whose conditions
-    /// do not hold, runs their actions, and stops at the first one that has something to say — or at
-    /// an action that is still running.
-    /// </summary>
-    void Work(MissContext ctx) {
-        var section = _current;
-        while (_line < section.Lines.Length) {
-            var line = section.Lines[_line];
-            if (!_lineAdmitted && !Holds(line.Conditions, line.Definition.Mode, ctx)) {
-                TurnTo(_line + 1, admitted: false);
-                continue;
-            }
-            _lineAdmitted = true;
-
-            if (!RunActions(line, section, ctx)) return;
-
-            if (!string.IsNullOrEmpty(line.Definition.Text)) {
-                Show(line, ctx);
-                return;
-            }
-            TurnTo(_line + 1, admitted: false);
-        }
-        Conclude(ctx);
-    }
-
-    /// <summary>Runs the line's actions as far as they go. True once they are all through.</summary>
-    bool RunActions(RuntimeLine line, RuntimeSection section, MissContext ctx) {
-        while (_action < line.Actions.Length) {
-            var action = line.Actions[_action];
-            var resumed = _actionRunning;
-            if (!resumed) action.Begin(ctx);
-            var status = action.Execute(ctx);
-
-            // The action itself cancelled or restarted the dialogue. That interrupted it if it was
-            // being resumed; one begun on this very tick is closed here.
-            if (!ReferenceEquals(_current, section) || !ReferenceEquals(section.Lines[_line], line) || Waiting != DialogueWait.Actions) {
-                if (!resumed) {
-                    if (status == MissStatus.Running) action.Interrupt(ctx);
-                    else action.AfterRun(ctx);
-                }
-                return false;
-            }
-            if (status == MissStatus.Running) {
-                _actionRunning = true;
-                return false;
-            }
-
-            action.AfterRun(ctx);
-            _actionRunning = false;
-            _action++;
-        }
-        return true;
-    }
-
-    /// <summary>
-    /// Shows a line. If no further line of the section is going to follow, it is the last one, and
-    /// the choices are offered along with it.
-    /// </summary>
-    void Show(RuntimeLine line, MissContext ctx) {
-        var section = _current;
-        _next = _line + 1;
-        while (_next < section.Lines.Length && !Holds(section.Lines[_next].Conditions, section.Lines[_next].Definition.Mode, ctx)) _next++;
-
-        // Everything is in place before anyone is told: a listener may answer on the spot.
-        _shown = line;
-        _offered = _next < section.Lines.Length ? [] : Offerable(section, ctx);
-        Waiting = _offered.Count > 0 ? DialogueWait.Choice : DialogueWait.Advance;
-        Fill(ctx);
-        Announce(section, line);
-    }
-
-    /// <summary>
-    /// The lines are through and none is on show: offers the choices by themselves, or — with none
-    /// to offer — moves on. The section arrived at that way is worked on by the next tick, so
-    /// sections in which nothing is said can never spin within one.
-    /// </summary>
-    void Conclude(MissContext ctx) {
-        var section = _current;
-        var choices = Offerable(section, ctx);
-        if (choices.Count == 0) {
-            Follow(section.Options.FirstOrDefault(option => !option.Definition.IsChoice && Holds(option.Conditions, option.Definition.Mode, ctx)), ctx, atOnce: false);
-            return;
-        }
-
-        Hide();
-        _offered = choices;
-        Waiting = DialogueWait.Choice;
-        Fill(ctx);
-        Announce(section, null);
-    }
-
-    List<RuntimeOption> Offerable(RuntimeSection section, MissContext ctx)
-        => [.. section.Options.Where(option => option.Definition.IsChoice && Holds(option.Conditions, option.Definition.Mode, ctx))];
-
     /// <summary>Puts what is on show into words: translated, and with the placeholders filled in.</summary>
     void Fill(MissContext ctx) {
         Speaker = Words(SpeakerInfo?.Name, "", ctx);
-        Text = _shown == null ? "" : Words(_shown.Definition.Text, Definition.ContextOf(_shown.Definition), ctx);
-        Choices = [.. _offered.Select(option => Words(option.Definition.Text, "", ctx))];
+        Text = _shown == null ? "" : Words(_shown.Text, Definition.ContextOf(_shown), ctx);
+        Choices = [.. _offered.Select(option => Words(option.Text, "", ctx))];
     }
 
-    void Announce(RuntimeSection section, RuntimeLine line) {
-        if (line != null) LineShown?.Invoke(line.Definition);
-        if (ReferenceEquals(_current, section) && ReferenceEquals(_shown, line) && Waiting == DialogueWait.Choice) ChoicesOffered?.Invoke(Choices);
+    void Announce(DialogueLine line) {
+        var waiting = Waiting;
+        if (line != null) LineShown?.Invoke(line);
+        if (Active && waiting == DialogueWait.Choice && Waiting == DialogueWait.Choice && ReferenceEquals(_shown, line)) ChoicesOffered?.Invoke(Choices);
     }
 
     /// <summary>
@@ -328,25 +355,19 @@ public sealed partial class DialogueInstance {
         if (!Active || Waiting is not (DialogueWait.Advance or DialogueWait.Choice)) return;
 
         Fill(ctx);
-        Announce(_current, _shown);
+        Announce(_shown);
     }
 
-    /// <summary>
-    /// Carries on after a line that offered no choice: to the section's next line, or past its last
-    /// one to the first option whose conditions hold now — or to the end if there is none. False
-    /// unless the dialogue is waiting for exactly that.
-    /// </summary>
+    /// <summary>Carries on after a line that offered no choice. False unless the dialogue is waiting for exactly that.</summary>
     public bool Advance(MissContext ctx) {
-        if (!Active || Waiting != DialogueWait.Advance) return false;
+        if (!Active || Waiting != DialogueWait.Advance || _shown == null) return false;
 
-        if (_next < _current.Lines.Length) {
-            Hide();
-            TurnTo(_next, admitted: true);
-            Work(ctx);
-        }
-        else {
-            Follow(_current.Options.FirstOrDefault(option => !option.Definition.IsChoice && Holds(option.Conditions, option.Definition.Mode, ctx)), ctx, atOnce: true);
-        }
+        var line = _shown;
+        _trail.Clear();
+        Hide();
+        Waiting = DialogueWait.Actions;
+        Current = Detour(line, "wire", line.Wire);
+        Work(ctx);
         return true;
     }
 
@@ -354,76 +375,64 @@ public sealed partial class DialogueInstance {
     public bool Choose(int index, MissContext ctx) {
         if (!Active || Waiting != DialogueWait.Choice || index < 0 || index >= _offered.Count) return false;
 
-        // The section a choice was made in is where an option that leads back returns to.
+        var choice = _offeredBy;
         var picked = _offered[index];
-        if (!picked.Definition.Back) _choiceMadeIn.Add(_current);
-        Follow(picked, ctx, atOnce: true);
+        var note = _offeredNote ?? new Note { Step = choice, Repeats = true };
+        _trail.Clear();
+        Hide();
+        Waiting = DialogueWait.Actions;
+
+        // Once picked from, a choice that repeats is where the detour comes back to; one that does
+        // not is passed, and the dialogue comes back below it.
+        if (choice.Mode == ChoiceMode.Once) {
+            if (Below(choice) is { } below) _notes.Add(new Note { Step = below });
+        }
+        else {
+            note.Picked.Add(picked.Id);
+            _notes.Add(note);
+        }
+
+        var target = Definition.Destination(picked.Wire);
+        if (target != null) _trail.Add((choice.Id, $"option:{picked.Id}"));
+        Current = target;
+        Work(ctx);
         return true;
     }
 
-    /// <summary>
-    /// The sections the player made a choice in on the way here, the latest last. An option that
-    /// leads <see cref="DialogueOption.Back"/> takes the latest one off and goes there.
-    /// </summary>
-    readonly List<RuntimeSection> _choiceMadeIn = [];
-
-    /// <summary>The section the dialogue was started in: where leading back goes while no choice was made.</summary>
-    RuntimeSection _startedIn;
-
-    /// <summary>
-    /// Where an option that leads back would go: the section of the latest choice, else the one the
-    /// dialogue was started in — unless it is still there. Null when there is nowhere to go.
-    /// </summary>
-    RuntimeSection BackSection()
-        => _choiceMadeIn.Count > 0 ? _choiceMadeIn[^1] : ReferenceEquals(_startedIn, _current) ? null : _startedIn;
-
-    void Follow(RuntimeOption option, MissContext ctx, bool atOnce) {
-        RuntimeSection target = null;
-        if (option?.Definition.Back == true) {
-            target = BackSection();
-            if (_choiceMadeIn.Count > 0) _choiceMadeIn.RemoveAt(_choiceMadeIn.Count - 1);
-        }
-        else {
-            // Through any reroutes, which are only there for the graph.
-            var targetId = Definition.Destination(option?.Definition.TargetSectionId)?.Id;
-            if (!string.IsNullOrEmpty(targetId)) _sections.TryGetValue(targetId, out target);
-        }
-
-        if (target == null) {
-            End();
-            return;
-        }
-
-        // What the player set off starts a new trail; what follows by itself adds to it.
-        if (atOnce) _trail.Clear();
-        _trail.Add(option.Definition);
-
-        Enter(target);
-        EnteredBy = option.Definition;
-        if (atOnce) Work(ctx);
-    }
-
     void End() {
-        _current = null;
-        _choiceMadeIn.Clear();
-        _startedIn = null;
+        Active = false;
+        Current = null;
+        _notes.Clear();
         _trail.Clear();
-        EnteredBy = null;
         _actionRunning = false;
         Waiting = DialogueWait.Nothing;
         Hide();
         Finished?.Invoke();
     }
 
-    static bool Holds(MissNode[] conditions, ListMode mode, MissContext ctx) {
-        if (conditions.Length == 0) return true;
-
-        var all = mode == ListMode.Sequence;
-        foreach (var condition in conditions) {
-            var holds = Holds(condition, ctx);
-            if (holds != all) return holds;
+    bool All(IEnumerable<string> checkIds, MissContext ctx) {
+        foreach (var id in checkIds) {
+            if (!Check(id, ctx, 0)) return false;
         }
-        return all;
+        return true;
+    }
+
+    /// <summary>Whether a check holds. One that is missing, or nested past all reason, does not.</summary>
+    bool Check(string id, MissContext ctx, int depth) {
+        if (depth > 32) return false;
+        switch (Definition.FindCheck(id)) {
+            case DialogueCondition:
+                return _conditions.TryGetValue(id, out var condition) && Holds(condition, ctx);
+            case DialogueCombination combination:
+                var held = combination.InputIds.Select(input => Check(input, ctx, depth + 1));
+                return combination.Mode switch {
+                    CombineMode.All => held.All(h => h),
+                    CombineMode.Any => held.Any(h => h),
+                    _ => !held.Any(h => h),
+                };
+            default:
+                return false;
+        }
     }
 
     /// <summary>Checked afresh every time: a condition is never resumed, so one still running is dropped.</summary>
@@ -436,14 +445,14 @@ public sealed partial class DialogueInstance {
     }
 
     /// <summary>
-    /// Abandons the action a line left running. The dialogue stays where it is: ticked again, it
-    /// starts that action over.
+    /// Abandons an action left running. The dialogue stays where it is: ticked again, it starts that
+    /// action over.
     /// </summary>
     public void Interrupt(MissContext ctx) {
-        if (_current == null || !_actionRunning) return;
+        if (!Active || !_actionRunning || Current is not DialogueAction step) return;
 
         _actionRunning = false;
-        _current.Lines[_line].Actions[_action].Interrupt(ctx);
+        if (_actions.TryGetValue(step.Id, out var action)) action.Interrupt(ctx);
     }
 
     /// <summary>Ends the dialogue where it is, interrupting what it left running.</summary>

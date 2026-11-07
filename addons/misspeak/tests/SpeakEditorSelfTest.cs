@@ -6,11 +6,12 @@ using Misscore;
 using Misscore.Editor;
 using Misspeak;
 using Misspeak.Editor;
+using Misspeak.Legacy;
 using Misspeak.Tests;
 
 /// <summary>
 /// Self test of the dialogue graph editor, run outside the editor: the panel and its graph work
-/// without one, only undo and the Inspector are missing.
+/// without one, only the editor's undo history and the Inspector are missing.
 /// <code>
 /// godot --headless --path &lt;project&gt; res://addons/misspeak/tests/editor_self_test.tscn
 /// </code>
@@ -22,14 +23,17 @@ public partial class SpeakEditorSelfTest : Node {
     DialogueEditorPanel _panel;
     DialogueGraphEdit _graph;
     Dialogue _dialogue;
-    DialogueSection _ask;
-    DialogueSection _sword;
+    DialogueEntry _entry;
+    DialogueLine _welcome;
     DialogueLine _question;
+    DialogueChoice _choice;
     DialogueOption _buy;
+    DialogueOption _nothing;
+    DialogueLine _blade;
+    DialogueCondition _gold;
     readonly DialogueSpeaker _smith = new() { Name = "Smith" };
 
     Resource _lastEdited;
-    int _inspectorCalls;
 
     public override async void _Ready() {
         // The probes are hidden from the pickers in the editor; the tests create them through one.
@@ -38,8 +42,8 @@ public partial class SpeakEditorSelfTest : Node {
 
         _panel = new DialogueEditorPanel();
         AddChild(_panel);
+        _panel.Size = new Vector2(1400, 800);
         _panel.EditInInspector = resource => {
-            _inspectorCalls++;
             _lastEdited = resource;
             _panel.Highlight(resource);
         };
@@ -49,21 +53,17 @@ public partial class SpeakEditorSelfTest : Node {
 
         EditorSourcesDoNotWireDelegates();
         BoxesRowsAndWiresExist();
-        TheHeaderSitsInsideTheBox();
-        await SectionsAreAddedAndNamedApart();
-        await LinesTakeActionsAndConditions();
-        await RowsAreOrderedAndDeleted();
-        await WiresMakeAndLeadOptions();
-        await TheStartSectionIsMarked();
-        await SelectingGoesToTheInspectorWithoutLooping();
-        await InspectorEditsReachTheGraph();
-        await UndoRestoresTheStructure();
-        await DeletingASectionLeavesItsOptionsFlagged();
-        await ReroutesLeadWiresAround();
-        await PortsAndLeadingBackNeedNoWire();
-        await NodesLinkToTheBlackboardBesideTheGraph();
-        await RowsShowTheProjectsTranslations();
-        await SpeakersAreSharedResources();
+        await StacksHangUnderEachOther();
+        await TextIsTypedInTheBoxes();
+        await TheSearchMakesWhatGoesHere();
+        await WiresAreDetoursAndChecksAreDashed();
+        await OptionsAndCasesAreRows();
+        await ModesAreSwitchedInTheBox();
+        await DeletingClosesStacksAndLeavesWiresLoose();
+        await DuplicatesKeepTheirOwnWires();
+        await SelectingGoesToTheInspector();
+        await UndoRestoresEverything();
+        await AnOlderDialogueOpensAsSteps();
         await SavingAndRevertingFollowTheFile();
         await TheGraphShowsWhereARunningDialogueIs();
 
@@ -75,490 +75,331 @@ public partial class SpeakEditorSelfTest : Node {
     }
 
     void BuildDialogue() {
-        _question = new DialogueLine { SpokenBy = _smith, Text = "What do you need?" };
-        _ask = new DialogueSection { Name = "Ask", GraphPosition = new Vector2(40, 40) };
-        _ask.Lines.Add(new DialogueLine { SpokenBy = _smith, Text = "Welcome." });
-        _ask.Lines.Add(_question);
-
-        _sword = new DialogueSection { Name = "Sword", GraphPosition = new Vector2(460, 40) };
-        _sword.Lines.Add(new DialogueLine { SpokenBy = _smith, Text = "A fine blade, forged in the old way, and worth every single coin of its price." });
-
-        _buy = new DialogueOption { Text = "A sword.", TargetSectionId = _sword.Id };
-        _buy.Conditions.Add(new SpeakProbeCondition { AtLeast = 1 });
-        _ask.Options.Add(_buy);
-        _ask.Options.Add(new DialogueOption { Text = "Nothing." });
-        _sword.Options.Add(new DialogueOption { TargetSectionId = _ask.Id });
-
         _dialogue = new Dialogue();
-        _dialogue.Sections.Add(_ask);
-        _dialogue.Sections.Add(_sword);
+        _gold = new DialogueCondition { Condition = new SpeakProbeCondition { AtLeast = 1 }, GraphPosition = new Vector2(-220, 200) };
+        _dialogue.Checks.Add(_gold);
+
+        _blade = new DialogueLine { SpokenBy = _smith, Text = "A fine blade, forged in the old way, and worth every single coin of its price.", GraphPosition = new Vector2(520, 40) };
+        _buy = new DialogueOption { Text = "A sword.", Wire = _blade.Id, ConditionIds = [_gold.Id] };
+        _nothing = new DialogueOption { Text = "Nothing." };
+        _choice = new DialogueChoice { Options = [_buy, _nothing] };
+        _question = new DialogueLine { SpokenBy = _smith, Text = "What do you need?", Below = _choice.Id };
+        _welcome = new DialogueLine { SpokenBy = _smith, Text = "Welcome.", Below = _question.Id };
+        _entry = new DialogueEntry { Name = "Smith", Below = _welcome.Id, GraphPosition = new Vector2(40, 40) };
+        foreach (var step in new DialogueStep[] { _entry, _welcome, _question, _choice, _blade }) _dialogue.Steps.Add(step);
     }
 
     // ---- structure ---------------------------------------------------------------------------
 
     void BoxesRowsAndWiresExist() {
-        Check("every section has a box", _graph.BoxFor(_ask.Id) != null && _graph.BoxFor(_sword.Id) != null);
-        Check("a box shows the section's name", Text(_ask, "Header/SectionName") == "Ask");
-        Check("every line has a row, saying who says what", Rows(_ask, SpeakRow.Line).Count == 2 && RowText(_ask, SpeakRow.Line, 1) == "Smith: What do you need?");
-        Check("a long line is cut short", RowText(_sword, SpeakRow.Line, 0).EndsWith("…") && RowText(_sword, SpeakRow.Line, 0).Length <= 44);
-        Check("every option has a row", Rows(_ask, SpeakRow.Option).Count == 2 && Rows(_sword, SpeakRow.Option).Count == 1);
-        Check("a choice shows its text and where it leads", RowText(_ask, SpeakRow.Option, 0) == "“A sword.” → Sword");
-        Check("one that leads nowhere says that it ends the dialogue", RowText(_ask, SpeakRow.Option, 1) == "“Nothing.” → end"
-                                                                      && Rows(_ask, SpeakRow.Option)[1].Warning == "");
-        Check("the way on by itself shows just where it leads", RowText(_sword, SpeakRow.Option, 0) == "→ Ask");
-        Check("a condition has a row below its option", Rows(_ask, SpeakRow.OptionCondition).Count == 1
-                                                         && RowText(_ask, SpeakRow.OptionCondition, 0) == $"if {nameof(SpeakProbeCondition)}"
-                                                         && Rows(_ask, SpeakRow.OptionCondition)[0].Indent > 0);
-        Check("every option that leads somewhere has a wire", Wires().SequenceEqual([$"{_ask.Id}:0>{_sword.Id}", $"{_sword.Id}:0>{_ask.Id}"]));
-        Check("lines carry no ports, options and the spare do", _graph.BoxFor(_ask.Id).GetOutputPortCount() == 3 && _graph.BoxFor(_ask.Id).GetInputPortCount() == 1);
-        Check("a node created in code got an id on opening", !string.IsNullOrEmpty(_buy.Conditions[0].Id));
+        Check("every step and check has a box", _dialogue.Steps.All(s => _graph.BoxFor(s.Id) != null) && _graph.CheckBoxFor(_gold.Id) != null);
+        Check("a box says what kind of step it is", Header(_entry) == "Entry ▶" && Header(_welcome) == "Line" && Header(_choice) == "Choice");
+        Check("an entry shows its name, a line who speaks it", Detail(_entry) == "Smith" && Detail(_welcome) == "Smith");
+        Check("a line shows what it says", Row(_welcome, StepBox.PartText).Text == "Welcome.");
+        Check("a long line is cut short", Row(_blade, StepBox.PartText).Text.EndsWith("…"));
+        Check("an option shows its text and its conditions", Row(_choice, StepBox.PartOption, _buy.Id).Text.StartsWith("“A sword.”") && Row(_choice, StepBox.PartOption, _buy.Id).Text.Contains("if SpeakProbeCondition"));
+        Check("an option's wire is a connection from its row to the step it leads to",
+            Wires().Contains($"{_choice.Id}:{_graph.BoxFor(_choice.Id).OutputPortOf($"option:{_buy.Id}")}>{_blade.Id}"));
+        Check("an entry has no input, a step has one", _graph.BoxFor(_entry.Id).ArrivalPort == -1 && _graph.BoxFor(_blade.Id).ArrivalPort == 0);
+        Check("a check is a dashed wire into the option's input, not a connection",
+            _graph.Dashed.Wires.Contains(new DashedWire(_gold.Id, 0, _choice.Id, _graph.BoxFor(_choice.Id).CheckPortOf($"option:{_buy.Id}")))
+            && !_graph.GetConnectionList().Any(c => c["from_node"].AsStringName() == _gold.Id));
+        Check("the stack is no wire", !Wires().Any(w => w.StartsWith($"{_entry.Id}:") || w.StartsWith($"{_welcome.Id}:")));
     }
 
-    void TheHeaderSitsInsideTheBox() {
-        var box = _graph.BoxFor(_ask.Id);
-        var header = box.GetNode<Control>("Header");
-        Check("the unused title bar takes no room", box.GetTitlebarHBox().Size.Y == 0);
-        Check("so the header sits inside the box's outline", header.Position.Y >= 0 && header.Position.Y < 12);
+    async System.Threading.Tasks.Task StacksHangUnderEachOther() {
+        var entry = _graph.BoxFor(_entry.Id);
+        var welcome = _graph.BoxFor(_welcome.Id);
+        var question = _graph.BoxFor(_question.Id);
+        Check("a step hangs right under the one above it",
+            welcome.PositionOffset.X == entry.PositionOffset.X && Mathf.Abs(welcome.PositionOffset.Y - (entry.PositionOffset.Y + entry.Size.Y - 2)) < 1
+            && question.PositionOffset.Y > welcome.PositionOffset.Y);
+
+        // Dragged by its top, a stack moves as one.
+        await Drag([entry], new Vector2(80, 20));
+        Check("dragging the top of a stack takes the rest along",
+            welcome.PositionOffset.X == entry.PositionOffset.X && _entry.Below == _welcome.Id && _entry.GraphPosition == entry.PositionOffset);
+
+        // Dragged out of the middle, a step takes what hangs under it, and the stack above closes.
+        await Drag([_graph.BoxFor(_question.Id)], new Vector2(400, 300));
+        Check("dragging a step out of a stack takes it and what hangs below it", _welcome.Below == "" && _question.Below == _choice.Id);
+
+        // Dropped close under another step, it snaps in there, with what hung there going on below it.
+        var question2 = _graph.BoxFor(_question.Id);
+        var welcome2 = _graph.BoxFor(_welcome.Id);
+        var target = welcome2.PositionOffset + new Vector2(0, welcome2.Size.Y + 6);
+        await Drag([question2], target - question2.PositionOffset);
+        Check("dropped under a step, it snaps in", _welcome.Below == _question.Id && _question.Below == _choice.Id);
+
+        var end = _graph.AddStep(new DialogueEnd(), new Vector2(900, 600));
+        await Settle();
+        var endBox = _graph.BoxFor(end.Id);
+        var welcome3 = _graph.BoxFor(_welcome.Id);
+        await Drag([endBox], welcome3.PositionOffset + new Vector2(0, welcome3.Size.Y + 4) - endBox.PositionOffset);
+        Check("an end dropped in the middle takes nothing under it: what was below comes loose",
+            _welcome.Below == end.Id && end.Below == "" && _dialogue.Above(_question) == null);
+        await Drag([_graph.BoxFor(_question.Id)], _graph.BoxFor(_welcome.Id).PositionOffset + new Vector2(0, _graph.BoxFor(_welcome.Id).Size.Y + 4) - _graph.BoxFor(_question.Id).PositionOffset);
+        Check("and snapped back in, it goes under the line again, the end under what it brought along", _welcome.Below == _question.Id && _question.Below == _choice.Id && _choice.Below == end.Id);
+        _graph.DeleteBoxes([end.Id]);
+        await Settle();
+        Check("an entry never snaps under anything", _graph.SnapTarget(_graph.BoxFor(_entry.Id)) == null);
     }
 
-    async System.Threading.Tasks.Task SectionsAreAddedAndNamedApart() {
-        var first = _graph.AddSection(new Vector2(40, 400));
-        var second = _graph.AddSection(new Vector2(40, 600));
+    async System.Threading.Tasks.Task TextIsTypedInTheBoxes() {
+        var box = _graph.BoxFor(_welcome.Id);
+        _graph.Pick(box.Name, StepBox.PartText);
+        _graph.BeginTyping(box, StepBox.PartText, "");
+        Check("a line opens a field for its text", box.Typing is TextEdit { Text: "Welcome." });
+        ((TextEdit) box.Typing).Text = "Welcome, stranger.";
+        box.EndTyping(keep: true);
         await Settle();
-        Check("a new section gets a name of its own", first.Name == "Section" && second.Name == "Section2");
-        Check("and a first line to fill in", first.Lines.Count == 1 && Rows(first, SpeakRow.Line).Count == 1 && RowText(first, SpeakRow.Line, 0) == "(silent)");
-        Check("an empty line warns that it does nothing", Rows(first, SpeakRow.Line)[0].Warning.Contains("says nothing"));
-        Check("and a box where it was put", _graph.BoxFor(first.Id)?.PositionOffset == new Vector2(40, 400));
+        Check("what was typed is the line's text", _welcome.Text == "Welcome, stranger." && Row(_welcome, StepBox.PartText).Text == "Welcome, stranger.");
 
-        _graph.DeleteBoxes([first.Id, second.Id]);
+        box = _graph.BoxFor(_welcome.Id);
+        _graph.BeginTyping(box, StepBox.PartText, "");
+        ((TextEdit) box.Typing).Text = "Welcome.";
+        box.EndTyping(keep: true, onward: true);
         await Settle();
-        Check("sections can be deleted again", _dialogue.Sections.Count == 2 && _graph.BoxFor(first.Id) == null);
+        await Settle();
+        var next = _dialogue.FindStep(_welcome.Below) as DialogueLine;
+        Check("Enter goes on to a new line right below, by the same speaker, open for typing",
+            next != null && next != _question && next.Below == _question.Id && next.SpokenBy == _smith && _graph.BoxFor(next.Id)?.Typing != null);
+        _graph.BoxFor(next.Id).EndTyping(keep: false);
+        _graph.DeleteBoxes([next.Id]);
+        await Settle();
+        Check("deleting it closes the stack again", _welcome.Below == _question.Id);
+
+        box = _graph.BoxFor(_welcome.Id);
+        _graph.BeginTyping(box, StepBox.PartSpeaker, "");
+        Check("the speaker is typed in the header", box.Typing is LineEdit { Text: "Smith" });
+        ((LineEdit) box.Typing).Text = "Guard";
+        box.EndTyping(keep: true);
+        await Settle();
+        var guard = _welcome.SpokenBy;
+        Check("a new name makes a speaker of that name", guard is { Name: "Guard" } && guard != _smith && Detail(_welcome) == "Guard");
+        box = _graph.BoxFor(_welcome.Id);
+        _graph.BeginTyping(box, StepBox.PartSpeaker, "");
+        ((LineEdit) box.Typing).Text = "Smith";
+        box.EndTyping(keep: true);
+        await Settle();
+        Check("a name the dialogue knows is that speaker", _welcome.SpokenBy == _smith);
+
+        var choice = _graph.BoxFor(_choice.Id);
+        _graph.BeginTyping(choice, StepBox.PartOption, _nothing.Id);
+        ((LineEdit) choice.Typing).Text = "Nothing, thanks.";
+        choice.EndTyping(keep: true);
+        await Settle();
+        Check("an option's text is typed in its row", _nothing.Text == "Nothing, thanks.");
+
+        var entry = _graph.BoxFor(_entry.Id);
+        _graph.BeginTyping(entry, StepBox.PartTitle, "");
+        ((LineEdit) entry.Typing).Text = "Forge";
+        entry.EndTyping(keep: true);
+        await Settle();
+        Check("and an entry's name in its header", _entry.Name == "Forge" && Detail(_entry) == "Forge");
+
+        choice = _graph.BoxFor(_choice.Id);
+        _graph.BeginTyping(choice, StepBox.PartOption, _nothing.Id);
+        ((LineEdit) choice.Typing).Text = "Never mind.";
+        choice.EndTyping(keep: false);
+        await Settle();
+        Check("Escape drops what was typed", _nothing.Text == "Nothing, thanks.");
     }
 
-    async System.Threading.Tasks.Task LinesTakeActionsAndConditions() {
-        _graph.BoxFor(_ask.Id).GetNode<Button>("AddLine").EmitSignal(BaseButton.SignalName.Pressed);
+    async System.Threading.Tasks.Task TheSearchMakesWhatGoesHere() {
+        _graph.OpenSearch(new Vector2(800, 400), StepSearch.Offer.Everything);
+        Check("the search offers steps, actions and conditions",
+            _graph.Search.Shown.Contains(StepSearch.KeyLine) && _graph.Search.Shown.Contains(StepSearch.KeyCombination)
+            && _graph.Search.Shown.Any(k => k == StepSearch.PrefixAction + typeof(SpeakProbeAction).FullName)
+            && _graph.Search.Shown.Any(k => k == StepSearch.PrefixCondition + typeof(SpeakProbeCondition).FullName));
+        _graph.Search.Filter("speakprobeaction");
+        Check("and narrows down as one types", _graph.Search.Shown.SequenceEqual([StepSearch.PrefixAction + typeof(SpeakProbeAction).FullName]));
+        _graph.Search.Choose(0);
         await Settle();
-        var added = _ask.Lines.Last();
-        Check("the button below the lines adds one", _ask.Lines.Count == 3 && Rows(_ask, SpeakRow.Line).Count == 3);
-        Check("with the speaker of the line before it", added.SpokenBy == _smith);
+        var action = _dialogue.Steps.OfType<DialogueAction>().LastOrDefault();
+        Check("choosing makes it where the search was opened", action is { Action: SpeakProbeAction } && action.GraphPosition == new Vector2(800, 400));
 
-        var action = _graph.AddAction(_ask.Id, _question.Id, typeof(SpeakProbeAction));
-        var gate = _graph.AddLineCondition(_ask.Id, _question.Id, typeof(SpeakProbeCondition));
+        // A wire dropped on empty canvas offers only steps, and wires what is made.
+        var blade = _graph.BoxFor(_blade.Id);
+        _graph.EmitSignal(GraphEdit.SignalName.ConnectionToEmpty, blade.Name, blade.OutputPortOf(StepBox.PartWire), new Vector2(700, 500));
+        Check("from a step's output, only steps are offered", !_graph.Search.Shown.Any(k => k.StartsWith(StepSearch.PrefixCondition)) && _graph.Search.Shown.Contains(StepSearch.KeyEnd));
+        _graph.Search.Filter("End");
+        _graph.Search.Choose(0);
         await Settle();
-        Check("a line takes actions and conditions", _question.Actions.SequenceEqual([action]) && _question.Conditions.SequenceEqual([gate]));
-        var kinds = _graph.BoxFor(_ask.Id).GetChildren().OfType<GraphRow>().Select(r => r.Kind).ToList();
-        Check("which show below it: its conditions, then its actions",
-            kinds.Take(5).SequenceEqual([SpeakRow.Line, SpeakRow.Line, SpeakRow.LineCondition, SpeakRow.Action, SpeakRow.Line]));
-        Check("and say what they are", RowText(_ask, SpeakRow.Action, 0) == $"▸ {nameof(SpeakProbeAction)}"
-                                       && RowText(_ask, SpeakRow.LineCondition, 0) == $"if {nameof(SpeakProbeCondition)}");
+        var end = _dialogue.Steps.OfType<DialogueEnd>().LastOrDefault();
+        Check("and the new step is where the wire leads", end != null && _blade.Wire == end.Id);
 
-        // Through the menu and the picker, as a user would.
-        _graph.EmitSignal(GraphEdit.SignalName.NodeSelected, _graph.BoxFor(_ask.Id));
-        _graph.BoxFor(_ask.Id).EmitSignal(SectionBox.SignalName.RowMenuRequested, _ask.Id, SpeakRow.Line, _question.Id, Vector2.Zero);
-        var menu = _graph.GetChildren(true).OfType<PopupMenu>().First();
-        var items = Enumerable.Range(0, menu.ItemCount).Select(i => menu.GetItemText(i)).Where(text => text != "").ToList();
-        Check("a line's menu offers actions and conditions", items.SequenceEqual(["Move up", "Move down", "Add action…", "Add condition…", "Delete"]));
-        menu.Hide();
-        _graph.OnMenuIdPressed(DialogueGraphEdit.MenuAddAction);
-        Check("the picker opens for actions only", _graph.Picker.Visible && Offered(_graph.Picker).Contains(typeof(SpeakProbeAction).FullName)
-                                                 && !Offered(_graph.Picker).Contains(typeof(SpeakProbeCondition).FullName));
-        _graph.Picker.Hide();
-        _graph.OnTypeChosen(typeof(SpeakProbeAction).FullName);
+        var choice = _graph.BoxFor(_choice.Id);
+        _graph.EmitSignal(GraphEdit.SignalName.ConnectionFromEmpty, choice.Name, choice.CheckPortOf($"option:{_nothing.Id}"), new Vector2(100, 600));
+        Check("from a check input, only conditions are offered", _graph.Search.Shown.All(k => k == StepSearch.KeyCombination || k.StartsWith(StepSearch.PrefixCondition)));
+        _graph.Search.Filter("Combination");
+        _graph.Search.Choose(0);
         await Settle();
-        Check("and what is chosen there is added to that line", _question.Actions.Count == 2 && _question.Actions[1] is SpeakProbeAction);
+        var combination = _dialogue.Checks.OfType<DialogueCombination>().LastOrDefault();
+        Check("and the new check is wired into it", combination != null && _nothing.ConditionIds.SequenceEqual([combination.Id]));
 
-        _graph.BoxFor(_ask.Id).EmitSignal(SectionBox.SignalName.RowMenuRequested, _ask.Id, SpeakRow.Option, _buy.Id, Vector2.Zero);
-        items = [.. Enumerable.Range(0, menu.ItemCount).Select(i => menu.GetItemText(i)).Where(text => text != "")];
-        Check("an option's menu offers conditions but no actions", items.Contains("Add condition…") && !items.Contains("Add action…"));
-        menu.Hide();
-        _graph.OnMenuIdPressed(DialogueGraphEdit.MenuAddCondition);
-        _graph.Picker.Hide();
-        _graph.OnTypeChosen(typeof(SpeakProbeCondition).FullName);
+        _graph.DeleteBoxes([action.Id, end.Id, combination.Id]);
         await Settle();
-        Check("a condition chosen for an option lands on that option", _buy.Conditions.Count == 2
-                                                                      && RowText(_ask, SpeakRow.OptionCondition, 1) == $"and {nameof(SpeakProbeCondition)}");
+        Check("deleting what was made takes its wires along", _blade.Wire == "" && _nothing.ConditionIds.Count == 0 && _graph.CheckBoxFor(combination.Id) == null);
     }
 
-    async System.Threading.Tasks.Task RowsAreOrderedAndDeleted() {
-        var first = _question.Actions[0];
-        _graph.MoveRow(_ask.Id, SpeakRow.Action, first.Id, 1);
+    async System.Threading.Tasks.Task WiresAreDetoursAndChecksAreDashed() {
+        var question = _graph.BoxFor(_question.Id);
+        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, question.Name, question.OutputPortOf(StepBox.PartWire), _blade.Id, 0);
         await Settle();
-        Check("an action can be moved within its line", _question.Actions[1] == first);
-        _graph.DeleteRow(_ask.Id, SpeakRow.Action, first.Id);
-        _graph.DeleteRow(_ask.Id, SpeakRow.Action, _question.Actions[0].Id);
-        _graph.DeleteRow(_ask.Id, SpeakRow.LineCondition, _question.Conditions[0].Id);
-        _graph.DeleteRow(_ask.Id, SpeakRow.OptionCondition, _buy.Conditions[1].Id);
-        await Settle();
-        Check("actions and conditions can be deleted again", _question.Actions.Count == 0 && _question.Conditions.Count == 0 && _buy.Conditions.Count == 1);
+        Check("dragging a line's output onto a step makes it its detour", _question.Wire == _blade.Id);
 
-        var extra = _ask.Lines[2];
-        _graph.MoveRow(_ask.Id, SpeakRow.Line, extra.Id, -1);
+        question = _graph.BoxFor(_question.Id);
+        _graph.EmitSignal(GraphEdit.SignalName.DisconnectionRequest, question.Name, question.OutputPortOf(StepBox.PartWire), _blade.Id, 0);
         await Settle();
-        Check("a line can be moved up", _ask.Lines[1] == extra && _ask.Lines[2] == _question);
-        _graph.MoveRow(_ask.Id, SpeakRow.Line, _ask.Lines[0].Id, -1);
-        Check("but not past the top", _ask.Lines[1] == extra);
-        _graph.DeleteRow(_ask.Id, SpeakRow.Line, extra.Id);
-        await Settle();
-        Check("and deleted", _ask.Lines.Count == 2 && Rows(_ask, SpeakRow.Line).Count == 2);
+        Check("pulling it off takes the detour away", _question.Wire == "");
 
-        _graph.MoveRow(_ask.Id, SpeakRow.Option, _buy.Id, 1);
+        var choice = _graph.BoxFor(_choice.Id);
+        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, _gold.Id, 0, choice.Name, choice.CheckPortOf($"option:{_nothing.Id}"));
         await Settle();
-        Check("moving an option moves its port and wire along", _ask.Options[1] == _buy && Wires().Contains($"{_ask.Id}:1>{_sword.Id}"));
-        _graph.MoveRow(_ask.Id, SpeakRow.Option, _buy.Id, -1);
-        await Settle();
-    }
+        Check("dragging a check onto an option's input hands it over", _nothing.ConditionIds.SequenceEqual([_gold.Id]));
+        Check("one check can feed many inputs", _buy.ConditionIds.Contains(_gold.Id));
+        Check("and is drawn dashed to each", _graph.Dashed.Wires.Count(w => w.From == _gold.Id) == 2);
 
-    async System.Threading.Tasks.Task WiresMakeAndLeadOptions() {
-        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, _ask.Id, 2, _ask.Id, 0);
+        var all = (DialogueCombination) _graph.AddCheck(new DialogueCombination(), new Vector2(-400, 300));
+        var any = (DialogueCombination) _graph.AddCheck(new DialogueCombination { Mode = CombineMode.Any }, new Vector2(-400, 400), fedBy: all.Id);
         await Settle();
-        Check("a wire from the spare port adds an option", _ask.Options.Count == 3 && _ask.Options[2].TargetSectionId == _ask.Id && !_ask.Options[2].IsChoice);
+        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, any.Id, 0, all.Id, 0);
+        await Settle();
+        Check("a combination cannot take what it feeds", all.InputIds.Count == 0 && any.InputIds.SequenceEqual([all.Id]));
 
-        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, _ask.Id, 1, _sword.Id, 0);
+        var wire = _graph.Dashed.Wires.First(w => w.From == _gold.Id && w.To == _choice.Id && w.ToPort == _graph.BoxFor(_choice.Id).CheckPortOf($"option:{_nothing.Id}"));
+        _graph.CutCheck(wire);
         await Settle();
-        Check("a wire from an option's own port leads it somewhere", _ask.Options[1].TargetSectionId == _sword.Id
-                                                                     && RowText(_ask, SpeakRow.Option, 1) == "“Nothing.” → Sword");
-
-        _graph.EmitSignal(GraphEdit.SignalName.ConnectionToEmpty, _sword.Id, 1, new Vector2(900, 300));
-        await Settle();
-        var made = _dialogue.Sections.Last();
-        Check("a wire dropped on the canvas makes a section there", _dialogue.Sections.Count == 3 && made.Name == "Section");
-        Check("and a new option that leads to it", _sword.Options.Count == 2 && _sword.Options[1].TargetSectionId == made.Id);
-
-        var before = _ask.Options.Count;
-        var option = _graph.AddOption(_ask.Id);
-        await Settle();
-        Check("an option can also be added without a wire, leading nowhere yet", _ask.Options.Count == before + 1 && option.TargetSectionId == "");
-
-        _graph.DeleteRow(_ask.Id, SpeakRow.Option, option.Id);
-        _graph.DeleteRow(_ask.Id, SpeakRow.Option, _ask.Options[2].Id);
-        _graph.DeleteRow(_sword.Id, SpeakRow.Option, _sword.Options[1].Id);
-        _graph.DeleteBoxes([made.Id]);
-        _ask.Options[1].TargetSectionId = "";
-        _graph.SyncWithDialogue();
-        await Settle();
-        Check("and all of it taken back", Wires().SequenceEqual([$"{_ask.Id}:0>{_sword.Id}", $"{_sword.Id}:0>{_ask.Id}"]));
-    }
-
-    async System.Threading.Tasks.Task TheStartSectionIsMarked() {
-        Check("the first section is where the dialogue starts", Text(_ask, "Header/Start") == "▶" && Text(_sword, "Header/Start") == "");
-        _graph.SetStart(_sword.Id);
-        await Settle();
-        Check("another section can be made the start", _dialogue.StartSection == _sword && Text(_sword, "Header/Start") == "▶" && Text(_ask, "Header/Start") == "");
-        _graph.SetStart(_ask.Id);
-        await Settle();
-    }
-
-    // ---- inspector ---------------------------------------------------------------------------
-
-    async System.Threading.Tasks.Task SelectingGoesToTheInspectorWithoutLooping() {
-        _inspectorCalls = 0;
-        _graph.Pick(_ask.Id);
-        await Settle();
-        Check("selecting a box inspects its section", ReferenceEquals(_lastEdited, _ask) && _inspectorCalls == 1);
-
-        _graph.Pick(_ask.Id, SpeakRow.Line, _question.Id);
-        await Settle();
-        Check("picking a line inspects that line", ReferenceEquals(_lastEdited, _question) && _inspectorCalls == 2);
-        Check("and marks its row", _graph.BoxFor(_ask.Id).PickedKind == SpeakRow.Line && _graph.BoxFor(_ask.Id).PickedId == _question.Id);
-
-        _graph.Pick(_ask.Id, SpeakRow.Option, _buy.Id);
-        await Settle();
-        Check("picking an option inspects that option", ReferenceEquals(_lastEdited, _buy));
-        _graph.Pick(_ask.Id, SpeakRow.OptionCondition, _buy.Conditions[0].Id);
-        await Settle();
-        Check("picking a condition inspects that condition", ReferenceEquals(_lastEdited, _buy.Conditions[0]));
-
-        var calls = _inspectorCalls;
-        _panel.Highlight(_sword.Lines[0]);
-        await Settle();
-        Check("inspecting a line elsewhere picks its row", _graph.BoxFor(_sword.Id).Selected && _graph.BoxFor(_sword.Id).PickedId == _sword.Lines[0].Id);
-        Check("without going round in circles", _inspectorCalls <= calls + 1);
-        Check("the panel owns the parts of its dialogue, and nothing else",
-            _panel.Owns(_question) && _panel.Owns(_buy) && _panel.Owns(_buy.Conditions[0]) && _panel.Owns(_ask) && !_panel.Owns(new DialogueLine()));
-    }
-
-    async System.Threading.Tasks.Task InspectorEditsReachTheGraph() {
-        _question.Text = "Well?";
-        _buy.Text = "A blade.";
-        _ask.Name = "Question";
-        _panel.OnInspectorEdited();
-        await Settle();
-        Check("a text typed in the Inspector shows on the line's row", RowText(_ask, SpeakRow.Line, 1) == "Smith: Well?");
-        Check("and on the option's", RowText(_ask, SpeakRow.Option, 0) == "“A blade.” → Sword");
-        Check("a renamed section shows on its box and on the options that lead to it", Text(_ask, "Header/SectionName") == "Question"
-                                                                                       && RowText(_sword, SpeakRow.Option, 0) == "→ Question");
-        Check("and the dialogue counts as unsaved", _panel.HasUnsavedChanges(_dialogue));
-
-        _ask.Lines.Add(new DialogueLine { Text = "Added elsewhere." });
-        _panel.OnInspectorEdited();
-        await Settle();
-        Check("a line added in the Inspector gets a row", Rows(_ask, SpeakRow.Line).Count == 3);
-        _ask.Lines.RemoveAt(2);
-        _question.Text = "What do you need?";
-        _buy.Text = "A sword.";
-        _ask.Name = "Ask";
-        _panel.OnInspectorEdited();
+        Check("a dashed wire can be deleted on its own", _nothing.ConditionIds.Count == 0 && _buy.ConditionIds.Contains(_gold.Id));
+        _graph.DeleteBoxes([all.Id, any.Id]);
         await Settle();
     }
 
-    // ---- undo --------------------------------------------------------------------------------
+    async System.Threading.Tasks.Task OptionsAndCasesAreRows() {
+        _graph.AddRow(_choice.Id);
+        await Settle();
+        await Settle();
+        var added = _choice.Options.Last();
+        Check("+ option adds an option, open for typing", _choice.Options.Count == 3 && _graph.BoxFor(_choice.Id).Typing != null);
+        _graph.BoxFor(_choice.Id).EndTyping(keep: false);
+        _graph.MoveRow(_choice.Id, StepBox.PartOption, added.Id, -1);
+        await Settle();
+        Check("options move up and down", _choice.Options.IndexOf(added) == 1);
 
-    async System.Threading.Tasks.Task UndoRestoresTheStructure() {
+        _graph.Pick(_choice.Id, StepBox.PartOption, added.Id);
+        _graph.EmitSignal(GraphEdit.SignalName.DeleteNodesRequest, new Godot.Collections.Array<StringName> { _choice.Id });
+        await Settle();
+        Check("Delete with an option picked deletes that option, not the choice", _choice.Options.Count == 2 && _graph.BoxFor(_choice.Id) != null);
+
+        var branch = (DialogueBranch) _graph.AddStep(new DialogueBranch { Cases = [new DialogueCase()] }, new Vector2(900, 100));
+        await Settle();
+        Check("a case without conditions warns that it is never taken", Row(branch, StepBox.PartCase, branch.Cases[0].Id).Warning.Contains("never"));
+        _graph.AddRow(branch.Id);
+        await Settle();
+        Check("+ case adds a case, above otherwise", branch.Cases.Count == 2 && _graph.BoxFor(branch.Id).OutputPortOf(StepBox.PartElse) == 2);
+        _graph.DeleteBoxes([branch.Id]);
+        await Settle();
+    }
+
+    async System.Threading.Tasks.Task ModesAreSwitchedInTheBox() {
+        var mode = _graph.BoxFor(_choice.Id).GetNode<Button>("Header/Mode");
+        Check("a choice shows its mode", mode.Text == "once");
+        mode.EmitSignal(BaseButton.SignalName.Pressed);
+        await Settle();
+        Check("the button goes on to the next", _choice.Mode == ChoiceMode.Repeat && _graph.BoxFor(_choice.Id).GetNode<Button>("Header/Mode").Text == "⟳ repeat");
+        Check("a repeating choice without a way out warns", _graph.BoxFor(_choice.Id).GetNode<Label>("Header/Warning").Text == "⚠");
+        mode.EmitSignal(BaseButton.SignalName.Pressed);
+        mode.EmitSignal(BaseButton.SignalName.Pressed);
+        await Settle();
+        Check("and round again", _choice.Mode == ChoiceMode.Once && _graph.BoxFor(_choice.Id).GetNode<Label>("Header/Warning").Text == "");
+    }
+
+    async System.Threading.Tasks.Task DeletingClosesStacksAndLeavesWiresLoose() {
         var before = _graph.TakeSnapshot();
-        var condition = _buy.Conditions[0];
-
-        var added = _graph.AddSection(new Vector2(40, 400));
-        _graph.LeadTo(_sword, 1, added);
-        _graph.SetStart(added.Id);
-        _graph.AddAction(_ask.Id, _question.Id, typeof(SpeakProbeAction));
-        _graph.DeleteRow(_ask.Id, SpeakRow.OptionCondition, condition.Id);
-        _graph.DeleteRow(_ask.Id, SpeakRow.Option, _buy.Id);
-        _graph.DeleteRow(_ask.Id, SpeakRow.Line, _question.Id);
+        _graph.DeleteBoxes([_question.Id]);
         await Settle();
-
+        Check("deleting a step out of a stack closes the stack", _welcome.Below == _choice.Id && _graph.BoxFor(_question.Id) == null);
+        _graph.DeleteBoxes([_blade.Id]);
+        await Settle();
+        Check("wires to a deleted step are left without a detour", _buy.Wire == "" && _graph.BoxFor(_choice.Id) != null);
+        _graph.DeleteBoxes([_gold.Id]);
+        await Settle();
+        Check("a deleted check leaves every input it fed", _buy.ConditionIds.Count == 0);
         _graph.RestoreSnapshot(before);
         await Settle();
-        Check("undo takes an added section away again", _dialogue.Sections.SequenceEqual([_ask, _sword]) && _graph.BoxFor(added.Id) == null);
-        Check("and brings a deleted line back as the same object, without what was added to it", _ask.Lines[1] == _question && _question.Actions.Count == 0);
-        Check("a deleted option comes back with the condition it had", _ask.Options[0] == _buy && _buy.Conditions.SequenceEqual([condition]));
-        Check("with every wire where it was", Wires().SequenceEqual([$"{_ask.Id}:0>{_sword.Id}", $"{_sword.Id}:0>{_ask.Id}"]));
-        Check("and the start it had", _dialogue.StartSection == _ask);
+        Check("all of it comes back with the snapshot from before",
+            _welcome.Below == _question.Id && _buy.Wire == _blade.Id && _buy.ConditionIds.SequenceEqual([_gold.Id]) && _graph.BoxFor(_question.Id) != null);
     }
 
-    async System.Threading.Tasks.Task DeletingASectionLeavesItsOptionsFlagged() {
-        var before = _graph.TakeSnapshot();
-        _graph.DeleteBoxes([_sword.Id]);
+    async System.Threading.Tasks.Task DuplicatesKeepTheirOwnWires() {
+        var steps = _dialogue.Steps.Count;
+        _graph.Duplicate([_question.Id, _choice.Id, _blade.Id]);
         await Settle();
+        var copies = _dialogue.Steps.Skip(steps).ToList();
+        var question = copies.OfType<DialogueLine>().FirstOrDefault(l => l.Text == _question.Text);
+        var choice = copies.OfType<DialogueChoice>().FirstOrDefault();
+        var blade = copies.OfType<DialogueLine>().FirstOrDefault(l => l.Text == _blade.Text);
+        Check("duplicating copies the steps", copies.Count == 3 && question != null && choice != null && blade != null);
+        Check("a stack among the copies stays among them", question?.Below == choice?.Id);
+        Check("a wire among them too", choice?.Options[0].Wire == blade?.Id && choice?.Options[0].Id != _buy.Id);
+        Check("the checks they use are the same", choice?.Options[0].ConditionIds.SequenceEqual([_gold.Id]) == true);
+        Check("speakers are not copied", question?.SpokenBy == _smith);
+        _graph.DeleteBoxes(copies.Select(c => (StringName) c.Id));
+        await Settle();
+    }
 
-        var row = Rows(_ask, SpeakRow.Option)[0];
-        Check("an option to a deleted section stays", _ask.Options.Count == 2 && row.Text.EndsWith("→ ?"));
-        Check("and warns that it leads nowhere", row.Warning.Contains("leads nowhere"));
-        Check("with no wire left to draw", Wires().Count == 0);
+    async System.Threading.Tasks.Task SelectingGoesToTheInspector() {
+        _graph.Pick(_choice.Id, StepBox.PartOption, _buy.Id);
+        await Settle();
+        Check("picking an option shows the option", _lastEdited == _buy);
+        _graph.Pick(_gold.Id);
+        await Settle();
+        Check("picking a condition shows its node", _lastEdited == _gold.Condition);
 
+        var action = (DialogueAction) _graph.AddStep(new DialogueAction { Action = new SpeakProbeAction() }, new Vector2(900, 300));
+        await Settle();
+        _graph.Pick(action.Id);
+        await Settle();
+        Check("picking an action shows its node", _lastEdited == action.Action);
+
+        _panel.Highlight(_question);
+        Check("the Inspector showing a step selects its box", _graph.BoxFor(_question.Id).Selected && !_graph.BoxFor(action.Id).Selected);
+        _panel.Highlight(_nothing);
+        Check("an option, its row", _graph.BoxFor(_choice.Id) is { Selected: true, PickedKind: StepBox.PartOption } box && box.PickedId == _nothing.Id);
+        _graph.DeleteBoxes([action.Id]);
+        await Settle();
+    }
+
+    async System.Threading.Tasks.Task UndoRestoresEverything() {
+        var before = _graph.TakeSnapshot();
+        _graph.MoveRow(_choice.Id, StepBox.PartOption, _nothing.Id, -1);
+        _graph.UnwireChecks(_choice.Id, $"option:{_buy.Id}");
+        _graph.TakeOut(_question.Id);
+        await Settle();
+        var after = _graph.TakeSnapshot();
+        Check("edits happened", _choice.Options[0] == _nothing && _buy.ConditionIds.Count == 0 && _welcome.Below == "");
+        _graph.RestoreSnapshot(before);
+        await Settle();
+        Check("undo puts order, checks and stacks back", _choice.Options[0] == _buy && _buy.ConditionIds.SequenceEqual([_gold.Id]) && _welcome.Below == _question.Id);
+        _graph.RestoreSnapshot(after);
+        await Settle();
+        Check("redo takes them out again", _choice.Options[0] == _nothing && _welcome.Below == "");
         _graph.RestoreSnapshot(before);
         await Settle();
     }
 
-    async System.Threading.Tasks.Task ReroutesLeadWiresAround() {
-        var before = _graph.TakeSnapshot();
-        var rejected = new List<string>();
-        _graph.EditRejected += rejected.Add;
-
-        var reroute = _graph.AddReroute(new Vector2(300, 60), _ask.Id, 0);
+    async System.Threading.Tasks.Task AnOlderDialogueOpensAsSteps() {
+        var old = new Dialogue();
+        var section = new LegacyDialogueSection { Name = "Old" };
+        section.Lines.Add(new LegacyDialogueLine { Text = "From before." });
+        old.Sections.Add(section);
+        _panel.OpenDialogue(old);
         await Settle();
-        Check("a reroute put into a wire is where that wire now ends", _dialogue.Reroutes.SequenceEqual([reroute]) && _buy.TargetSectionId == reroute.Id
-                                                                      && Wires().Contains($"{_ask.Id}:0>{reroute.Id}"));
-        Check("and leads on to where the wire went", reroute.TargetId == _sword.Id && Wires().Contains($"{reroute.Id}:0>{_sword.Id}"));
-        Check("the option's row still names the section at the end", RowText(_ask, SpeakRow.Option, 0) == "“A sword.” → Sword" && Rows(_ask, SpeakRow.Option)[0].Warning == "");
-        Check("and the dialogue still goes there", _dialogue.Destination(_buy.TargetSectionId) == _sword && _dialogue.Validate().Length == 0);
-
-        _graph.LeadOn(reroute, reroute.Id);
-        Check("a reroute cannot lead back to itself", reroute.TargetId == _sword.Id && rejected.Count == 1);
-
-        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, reroute.Id, 0, _ask.Id, 0);
+        Check("a dialogue of sections opens as steps, wanting to be saved",
+            _graph.Boxes().Count() == 2 && old.StartEntry is { Name: "Old" } && _panel.HasUnsavedChanges(old));
+        _panel.OpenDialogue(_dialogue);
         await Settle();
-        Check("leading it elsewhere takes the option along, and turns it round to face left",
-            RowText(_ask, SpeakRow.Option, 0) == "“A sword.” → Ask" && _graph.RerouteBoxFor(reroute.Id).Flipped);
-
-        _graph.EmitSignal(GraphEdit.SignalName.DeleteNodesRequest, new Godot.Collections.Array<StringName> { reroute.Id });
-        await Settle();
-        Check("deleting a reroute leaves the wire whole", _dialogue.Reroutes.Count == 0 && _buy.TargetSectionId == _ask.Id);
-
-        _graph.EditRejected -= rejected.Add;
-        _graph.RestoreSnapshot(before);
-        await Settle();
-        Check("undo puts it all back", _buy.TargetSectionId == _sword.Id && Wires().SequenceEqual([$"{_ask.Id}:0>{_sword.Id}", $"{_sword.Id}:0>{_ask.Id}"]));
-    }
-
-    async System.Threading.Tasks.Task PortsAndLeadingBackNeedNoWire() {
-        var before = _graph.TakeSnapshot();
-        var home = _sword.Options[0];
-
-        // A port in the wire from Sword back to Ask.
-        var port = _graph.AddReroute(new Vector2(700, 60), _sword.Id, 0, port: true);
-        await Settle();
-        var box = _graph.RerouteBoxFor(port.Id);
-        Check("a port put into a wire is where that wire now ends", port.Wireless && home.TargetSectionId == port.Id && Wires().Contains($"{_sword.Id}:0>{port.Id}"));
-        Check("but no wire leaves it", !Wires().Any(w => w.StartsWith($"{port.Id}:")));
-        Check("it knows where it leads, for its tooltip — the option's row is what names it", box.IsPort && box.TargetText == "→ Ask" && box.TooltipText.Contains("Ask")
-                                                                                              && box.GetChildren().OfType<Label>().Count() == 0);
-
-        _graph.Pick(_sword.Id, SpeakRow.Option, home.Id);
-        Check("picking an option quietly marks the section it leads to, through the port",
-            _graph.BoxFor(_ask.Id).Hinted && !_graph.BoxFor(_sword.Id).Hinted);
-        _graph.Pick(_sword.Id);
-        Check("and picking something else takes the mark away", !_graph.BoxFor(_ask.Id).Hinted);
-        foreach (var other in _graph.GetChildren().OfType<GraphNode>()) other.Selected = ReferenceEquals(other, box);
-        _graph.EmitSignal(GraphEdit.SignalName.NodeSelected, box);
-        Check("selecting the port marks its target as well", _graph.BoxFor(_ask.Id).Hinted);
-        box.Selected = false;
-        _graph.EmitSignal(GraphEdit.SignalName.NodeDeselected, box);
-        Check("the option's row names the section too, and the dialogue still goes there",
-            RowText(_sword, SpeakRow.Option, 0) == "→ Ask" && _dialogue.Destination(home.TargetSectionId) == _ask && _dialogue.Validate().Length == 0);
-
-        _ask.Name = "Question";
-        _panel.OnInspectorEdited();
-        await Settle();
-        Check("a renamed target shows on the port", _graph.RerouteBoxFor(port.Id).TargetText == "→ Question");
-        _ask.Name = "Ask";
-        _panel.OnInspectorEdited();
-
-        _graph.ScrollOffset = new Vector2(5000, 5000);
-        _graph.JumpFrom(port.Id);
-        var askBox = _graph.BoxFor(_ask.Id);
-        var centre = (_graph.ScrollOffset + _graph.Size / 2) / _graph.Zoom;
-        Check("a double-click on a port goes to where it leads", centre.DistanceTo(askBox.PositionOffset + askBox.Size / 2) < 2f);
-
-        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, port.Id, 0, _sword.Id, 0);
-        await Settle();
-        Check("dragging from a port leads it elsewhere, still without a wire",
-            port.TargetId == _sword.Id && _graph.RerouteBoxFor(port.Id).TargetText == "→ Sword" && !Wires().Any(w => w.StartsWith($"{port.Id}:")));
-
-        _graph.SetPort(port.Id, false);
-        await Settle();
-        Check("a port can be turned into a reroute, which shows its wire", !port.Wireless && Wires().Contains($"{port.Id}:0>{_sword.Id}") && !_graph.RerouteBoxFor(port.Id).IsPort);
-        _graph.SetPort(port.Id, true);
-        await Settle();
-        Check("and back", port.Wireless && !Wires().Any(w => w.StartsWith($"{port.Id}:")));
-
-        // Leading back needs no target at all.
-        _graph.DeleteBoxes([port.Id]);
-        await Settle();
-        _graph.SetBack(_sword.Id, home.Id, true);
-        await Settle();
-        Check("an option that leads back says so and has no wire", home.Back && RowText(_sword, SpeakRow.Option, 0) == "↩ back"
-                                                                 && Rows(_sword, SpeakRow.Option)[0].Warning == "" && !Wires().Any(w => w.StartsWith($"{_sword.Id}:")));
-        Check("it keeps its port, for a wire to be dragged from", _graph.BoxFor(_sword.Id).GetOutputPortCount() == 2);
-
-        _graph.BoxFor(_sword.Id).EmitSignal(SectionBox.SignalName.RowMenuRequested, _sword.Id, SpeakRow.Option, home.Id, Vector2.Zero);
-        var menu = _graph.GetChildren(true).OfType<PopupMenu>().First();
-        var item = Enumerable.Range(0, menu.ItemCount).First(i => menu.GetItemText(i) == "Lead back");
-        Check("its menu shows that it leads back", menu.IsItemChecked(item));
-        menu.Hide();
-
-        _graph.EmitSignal(GraphEdit.SignalName.ConnectionRequest, _sword.Id, 0, _ask.Id, 0);
-        await Settle();
-        Check("a wire dragged from it says where to instead", !home.Back && home.TargetSectionId == _ask.Id && Wires().Contains($"{_sword.Id}:0>{_ask.Id}"));
-
-        _graph.SetBack(_sword.Id, home.Id, true);
-        _graph.RestoreSnapshot(before);
-        await Settle();
-        Check("undo puts the wire back", !home.Back && _dialogue.Reroutes.Count == 0 && Wires().SequenceEqual([$"{_ask.Id}:0>{_sword.Id}", $"{_sword.Id}:0>{_ask.Id}"]));
-    }
-
-    // ---- blackboard --------------------------------------------------------------------------
-
-    async System.Threading.Tasks.Task NodesLinkToTheBlackboardBesideTheGraph() {
-        var blackboard = _panel.Blackboard;
-        var condition = (SpeakProbeCondition) _buy.Conditions[0];
-        Check("the panel has a blackboard showing the dialogue", blackboard != null && ReferenceEquals(blackboard.Source, _dialogue));
-
-        var level = blackboard.CreateEntryForParam(condition, nameof(SpeakProbeCondition.Value), "level");
-        await Settle();
-        Check("an entry made for a condition's parameter lands on the dialogue", level != null && _dialogue.Blackboard.Contains(level));
-        Check("and the parameter is linked to it", condition.Value.EntryId == level?.Id);
-
-        blackboard.SetEntryType(level.Id, Variant.Type.String);
-        await Settle();
-        Check("a link that no longer fits warns on the condition's row", Rows(_ask, SpeakRow.OptionCondition)[0].Warning.Contains("expects int"));
-
-        blackboard.RemoveEntry(level.Id);
-        blackboard.UnlinkParam(condition, nameof(SpeakProbeCondition.Value));
-        await Settle();
-        Check("and the warning goes once the link is gone", Rows(_ask, SpeakRow.OptionCondition)[0].Warning == "");
-    }
-
-    // ---- translations ------------------------------------------------------------------------
-
-    async System.Threading.Tasks.Task RowsShowTheProjectsTranslations() {
-        // Two files for one locale, as a project may keep its texts apart.
-        var lines = new Translation { Locale = "de" };
-        lines.AddMessage("%smith/greet", "Willkommen.");
-        lines.AddMessage("Smith", "Schmiedin");
-        var options = new Translation { Locale = "de" };
-        options.AddMessage("%smith/leave", "Tschüss.");
-        TranslationServer.AddTranslation(lines);
-        TranslationServer.AddTranslation(options);
-
-        // As in the editor: the project's translations are loaded, their domain is off.
-        var main = TranslationServer.GetOrAddDomain("");
-        var enabled = main.Enabled;
-        main.Enabled = false;
-        const string testKey = "internationalization/locale/test";
-        var test = ProjectSettings.GetSetting(testKey, "");
-        ProjectSettings.SetSetting(testKey, "de_DE");
-
-        Check("a line reads in the project's translation, its speaker too",
-            SpeakLabels.Says(new DialogueLine { SpokenBy = new DialogueSpeaker { Name = "Smith" }, Text = "%smith/greet" }) == "Schmiedin: Willkommen.");
-        Check("and so does a choice", SpeakLabels.Describe(new DialogueOption { Text = "%smith/leave" }, _dialogue) == "“Tschüss.” → end");
-        Check("a text no translation knows reads as written", SpeakLabels.Translated("%nobody/knows") == "%nobody/knows");
-
-        // Previewing a language in the viewport switches the domain on, with that locale as its override.
-        var english = new Translation { Locale = "en" };
-        english.AddMessage("%smith/greet", "Welcome.");
-        TranslationServer.AddTranslation(english);
-        var line = _ask.Lines[0];
-        var said = line.Text;
-        line.Text = "%smith/greet";
-        _graph.RefreshBoxes();
-        Check("the graph's rows read translated", Rows(_ask, SpeakRow.Line)[0].Text.EndsWith("Willkommen."));
-        var overridden = main.GetLocaleOverride();
-        main.SetLocaleOverride("en");
-        main.Enabled = true;
-        await Settle();
-        Check("the previewed language goes before the test locale, and the graph follows it by itself",
-            SpeakLabels.PreviewLocale() == "en" && Rows(_ask, SpeakRow.Line)[0].Text.EndsWith("Welcome."));
-        main.Enabled = false;
-        await Settle();
-        Check("and goes back once the preview is off", Rows(_ask, SpeakRow.Line)[0].Text.EndsWith("Willkommen."));
-        main.SetLocaleOverride(overridden);
-        line.Text = said;
-        _graph.RefreshBoxes();
-
-        TranslationServer.RemoveTranslation(lines);
-        TranslationServer.RemoveTranslation(options);
-        TranslationServer.RemoveTranslation(english);
-        main.Enabled = enabled;
-        ProjectSettings.SetSetting(testKey, test);
-        Check("without translations, texts read as written", SpeakLabels.Translated("%smith/greet") == "%smith/greet");
-    }
-
-    // ---- speakers ----------------------------------------------------------------------------
-
-    async System.Threading.Tasks.Task SpeakersAreSharedResources() {
-        Check("only a line of the open dialogue gets the dropdown, and only for its speaker",
-            DialogueInspectorPlugin.SpeakerEditorFor(_dialogue, nameof(DialogueLine.SpokenBy), []) != null
-            && DialogueInspectorPlugin.SpeakerEditorFor(_dialogue, nameof(DialogueLine.Text), []) == null
-            && DialogueInspectorPlugin.SpeakerEditorFor(null, nameof(DialogueLine.SpokenBy), []) == null);
-
-        // Speakers saved as files, as the dropdown makes them: named after the file.
-        var you = SpeakerEditorProperty.CreateSpeakerFile("user://you.tres");
-        var guard = SpeakerEditorProperty.CreateSpeakerFile("user://guard.tres");
-        Check("a new speaker file is named after the file", you is { Name: "You", ResourcePath: "user://you.tres" } && guard is { Name: "Guard" });
-
-        var editor = DialogueInspectorPlugin.SpeakerEditorFor(_dialogue, nameof(DialogueLine.SpokenBy), [you, guard]);
-        Check("the dropdown offers nobody, the speaker files, those only this dialogue keeps, and a new one",
-            editor.Entries.SequenceEqual([SpeakerEditorProperty.Nobody, "You", "Guard", "Smith" + SpeakerEditorProperty.OnlyHere, SpeakerEditorProperty.NewSpeaker]));
-        editor.Free();
-        Check("the panel owns the speakers its lines use", _panel.Owns(_smith) && !_panel.Owns(guard));
-
-        // One speaker, many lines: renaming it renames it everywhere, with nothing to follow up.
-        _smith.Name = "Your smith";
-        _panel.OnInspectorEdited();
-        await Settle();
-        Check("renaming a speaker shows on every row it speaks", RowText(_ask, SpeakRow.Line, 1) == "Your smith: What do you need?"
-                                                                 && RowText(_sword, SpeakRow.Line, 0).StartsWith("Your smith: "));
-        _smith.Name = "Smith";
-        _question.SpokenBy = guard;
-        _panel.OnInspectorEdited();
-        await Settle();
-        Check("a line spoken by anyone is no problem", RowText(_ask, SpeakRow.Line, 1) == "Guard: What do you need?" && Rows(_ask, SpeakRow.Line)[1].Warning == "");
-        _question.SpokenBy = _smith;
-        _panel.OnInspectorEdited();
-        await Settle();
-
-        DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath("user://you.tres"));
-        DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath("user://guard.tres"));
     }
 
     // ---- saving ------------------------------------------------------------------------------
@@ -568,115 +409,58 @@ public partial class SpeakEditorSelfTest : Node {
         ResourceSaver.Save(_dialogue, path);
         _dialogue.TakeOverPath(path);
         _panel.SaveUnsaved();
-        Check("saving clears the unsaved mark", !_panel.HasUnsavedChanges(_dialogue) && _panel.UnsavedPaths().Length == 0);
+        Check("saving clears the unsaved mark", !_panel.HasUnsavedChanges(_dialogue) && !_panel.UnsavedPaths().Contains(path));
 
-        var added = _graph.AddSection(new Vector2(40, 400), "Extra");
-        _graph.AddReroute(new Vector2(300, 60), _ask.Id, 0);
-        _question.Text = "Changed";
-        _panel.OnInspectorEdited();
+        var added = _graph.AddStep(new DialogueLine { Text = "Extra" }, new Vector2(40, 600));
+        _graph.AddReroute(new Vector2(300, 60), _choice.Id, 0);
         await Settle();
-        Check("an edit after saving marks it unsaved again", _panel.UnsavedPaths().SequenceEqual([path]));
+        _graph.BoxFor(added.Id)?.EndTyping(keep: false);
+        Check("an edit after saving marks it unsaved again", _panel.UnsavedPaths().Contains(path));
 
         _panel.RevertDialogue();
         await Settle();
-        var ask = _dialogue.FindSectionByName("Ask");
-        Check("reverting goes back to what the file holds", _dialogue.Sections.Count == 2 && _dialogue.FindSectionByName("Extra") == null
-                                                            && _dialogue.Reroutes.Count == 0 && ask?.Lines[1].Text == "What do you need?");
+        Check("reverting goes back to what the file holds", _dialogue.Steps.Count == 5 && _dialogue.FindStep(added.Id) == null && _dialogue.Reroutes.Count == 0
+                                                            && _dialogue.Lines.Any(l => l.Text == "What do you need?"));
         Check("keeps the dialogue resource itself", ReferenceEquals(_panel.Dialogue, _dialogue) && _graph.BoxFor(added.Id) == null);
         Check("and leaves nothing unsaved", !_panel.HasUnsavedChanges(_dialogue));
     }
 
     // ---- live debugging ----------------------------------------------------------------------
 
-    /// <summary>
-    /// The editor half of the debug channel, fed the messages a running game sends: the section the
-    /// watched runner is in stands out, the line it is at is tinted, and the wires say how it got
-    /// there and where it may go.
-    /// </summary>
+    /// <summary>The editor half of the debug channel, fed the messages a running game sends.</summary>
     async System.Threading.Tasks.Task TheGraphShowsWhereARunningDialogueIs() {
         var router = new RunnerDebugRouter(MisspeakDebug.Prefix);
         var path = _dialogue.ResourcePath;
-        var ask = _dialogue.FindSectionByName("Ask");
-        var sword = _dialogue.FindSectionByName("Sword");
+        var choice = _dialogue.Steps.OfType<DialogueChoice>().First();
+        var buy = choice.Options[0];
+        var question = _dialogue.FindStep(_dialogue.Above(choice).Id);
+        var blade = _dialogue.Destination(buy.Wire);
         var overlay = _graph.WireOverlay;
 
-        Check("a runner announcing itself is accepted, in the form the editor is handed",
-            router.Handle("misspeak:register", [42L, path, "Smith"], _panel) && router.Selected == 42);
+        Check("a runner announcing itself is accepted", router.Handle("misspeak:register", [42L, path, "Smith"], _panel) && router.Selected == 42);
 
-        router.Handle("misspeak:state", [42L, ask.Id, ask.Lines[1].Id, (int) DialogueWait.Choice, 1, ""], _panel);
-        var askBox = _graph.BoxFor(ask.Id);
-        Check("the section the dialogue is in stands out", askBox.IsCurrent && askBox.Modulate.A == 1f
-                                                         && askBox.GetThemeStylebox("panel") is StyleBoxFlat outline && outline.BorderColor == GraphRow.Running);
-        Check("the others fade", !_graph.BoxFor(sword.Id).IsCurrent && _graph.BoxFor(sword.Id).Modulate.A == SectionBox.DimmedAlpha);
-        Check("the line it is at is tinted, the others are not",
-            askBox.Rows(SpeakRow.Line).Select(r => r.LiveStatus).SequenceEqual([null, MissStatus.Running]));
-        Check("the ways out that lead somewhere are highlighted as not taken yet",
-            overlay.Wires.SequenceEqual([new LiveWire(ask.Id, 0, sword.Id, Taken: false)]));
+        router.Handle("misspeak:state", [42L, choice.Id, question.Id, (int) DialogueWait.Choice, 1, System.Array.Empty<string>()], _panel);
+        var box = _graph.BoxFor(choice.Id);
+        Check("the step the dialogue is at stands out", box.IsCurrent && box.Modulate.A == 1f && box.GetThemeStylebox("panel") is StyleBoxFlat outline && outline.BorderColor == GraphRow.Running);
+        Check("the others fade", !_graph.BoxFor(blade.Id).IsCurrent && _graph.BoxFor(blade.Id).Modulate.A == StepBox.DimmedAlpha);
+        Check("the options of a choice on offer are highlighted as not taken yet",
+            overlay.Wires.SequenceEqual([new LiveWire(choice.Id, box.OutputPortOf($"option:{buy.Id}"), blade.Id, Taken: false)]));
 
-        router.Handle("state", [42L, sword.Id, sword.Lines[0].Id, (int) DialogueWait.Advance, 2, ask.Options[0].Id], _panel);
-        Check("a change of section moves the highlight, in the bare form too", _graph.BoxFor(sword.Id).IsCurrent && !_graph.BoxFor(ask.Id).IsCurrent
-                                                                              && _graph.BoxFor(ask.Id).Rows(SpeakRow.Line).All(r => r.LiveStatus == null));
-        Check("the option the dialogue came in by is highlighted as taken",
-            overlay.Wires.Where(w => w.Taken).SequenceEqual([new LiveWire(ask.Id, 0, sword.Id, true)])
-            && overlay.Wires.Where(w => !w.Taken).SequenceEqual([new LiveWire(sword.Id, 0, ask.Id, false)]));
+        router.Handle("misspeak:state", [42L, blade.Id, blade.Id, (int) DialogueWait.Advance, 2, new[] { $"{choice.Id}|option:{buy.Id}" }], _panel);
+        Check("a wire taken is highlighted as taken", overlay.Wires.SequenceEqual([new LiveWire(choice.Id, box.OutputPortOf($"option:{buy.Id}"), blade.Id, true)])
+                                                     && _graph.BoxFor(blade.Id).IsCurrent && !_graph.BoxFor(choice.Id).IsCurrent);
 
-        _graph.AddSection(new Vector2(40, 500), "Later");
+        _graph.AddStep(new DialogueEnd(), new Vector2(40, 700));
         await Settle();
-        Check("an edit that rebuilds the graph keeps the live picture", _graph.BoxFor(sword.Id).IsCurrent && overlay.Wires.Count == 2);
+        Check("an edit that rebuilds the graph keeps the live picture", _graph.BoxFor(blade.Id).IsCurrent && overlay.Wires.Count == 1);
 
-        // What is hidden while editing is drawn while a game runs: the wire a port hides, the way
-        // an option leads back, and the whole way from where the player last did something.
-        var before = _graph.TakeSnapshot();
-        var branch = _graph.AddSection(new Vector2(300, 400), "Branch");
-        branch.Lines.Clear();
-        await Settle();
-        _graph.LeadTo(ask, 0, branch);
-        _graph.LeadTo(branch, 0, sword);
-        await Settle();
-        var port = _graph.AddReroute(new Vector2(400, 300), branch.Id, 0, port: true);
-        _graph.SetBack(sword.Id, sword.Options[0].Id, true);
-        await Settle();
-        router.Handle("misspeak:state", [42L, sword.Id, sword.Lines[0].Id, (int) DialogueWait.Advance, 5, branch.Options[0].Id,
-            new[] { ask.Options[0].Id, branch.Options[0].Id }, ask.Id], _panel);
-        Check("the way taken is drawn from the player's last act, through a section passed by itself and through a port",
-            overlay.Wires.Where(w => w.Taken).SequenceEqual([
-                new LiveWire(ask.Id, 0, branch.Id, true),
-                new LiveWire(branch.Id, 0, port.Id, true),
-                new LiveWire(port.Id, 0, sword.Id, true),
-            ]));
-        var backRow = _graph.BoxFor(sword.Id).Rows(SpeakRow.Option).First();
-        Check("an option that leads back draws no wire", overlay.Wires.All(w => w.Taken));
-        Check("its row says where it would go, in the colour of waiting", backRow.Text == "↩ back to Ask" && backRow.LiveStatus == MissStatus.Running);
-        Check("and that section gets a quiet outline", _graph.BoxFor(ask.Id).Awaited && !_graph.BoxFor(branch.Id).Awaited && !_graph.BoxFor(sword.Id).Awaited);
+        router.Handle("misspeak:state", [42L, "", "", (int) DialogueWait.Nothing, 3, System.Array.Empty<string>()], _panel);
+        Check("between talks nothing stands out and nothing fades", !_graph.BoxFor(blade.Id).IsCurrent && _graph.BoxFor(choice.Id).Modulate.A == 1f && overlay.Wires.Count == 0);
 
-        router.Handle("misspeak:state", [42L, sword.Id, sword.Lines[0].Id, (int) DialogueWait.Advance, 5, branch.Options[0].Id,
-            new[] { ask.Options[0].Id, branch.Options[0].Id }, ""], _panel);
-        Check("with nowhere to go back to, the row says that it ends the dialogue", backRow.Text == "↩ back — ends the dialogue" && !_graph.BoxFor(ask.Id).Awaited);
-
-        router.Handle("misspeak:state", [42L, ask.Id, ask.Lines[0].Id, (int) DialogueWait.Advance, 6, sword.Options[0].Id, new[] { sword.Options[0].Id }, ""], _panel);
-        backRow = _graph.BoxFor(sword.Id).Rows(SpeakRow.Option).First();
-        Check("once taken, the row shows as the way the dialogue left by, again without a wire",
-            backRow.LiveStatus == MissStatus.Success && backRow.Text == "↩ back" && !overlay.Wires.Any(w => w.Taken) && !_graph.BoxFor(ask.Id).Awaited);
-
-        _graph.RestoreSnapshot(before);
-        await Settle();
-        ask = _dialogue.FindSectionByName("Ask");
-        sword = _dialogue.FindSectionByName("Sword");
-        router.Handle("misspeak:state", [42L, sword.Id, sword.Lines[0].Id, (int) DialogueWait.Advance, 7, ask.Options[0].Id], _panel);
-
-        router.Handle("misspeak:state", [42L, "", "", (int) DialogueWait.Nothing, 3, ""], _panel);
-        Check("between talks nothing stands out and nothing fades",
-            !_graph.BoxFor(sword.Id).IsCurrent && _graph.BoxFor(ask.Id).Modulate.A == 1f && overlay.Wires.Count == 0);
-
-        router.Handle("misspeak:state", [7L, ask.Id, "", 0, 1, ""], _panel);
-        Check("a runner the router was never told about makes it ask again", router.MissesRunners && !_graph.BoxFor(ask.Id).IsCurrent);
-
-        router.Handle("misspeak:state", [42L, ask.Id, ask.Lines[0].Id, (int) DialogueWait.Advance, 4, ""], _panel);
+        router.Handle("misspeak:state", [42L, choice.Id, "", (int) DialogueWait.Choice, 4, System.Array.Empty<string>()], _panel);
         router.Reset(_panel);
         Check("when the game stops, the graph looks as it does while editing",
-            !_graph.BoxFor(ask.Id).IsCurrent && _graph.BoxFor(sword.Id).Modulate.A == 1f && overlay.Wires.Count == 0
-            && _graph.BoxFor(ask.Id).Rows(SpeakRow.Line).All(r => r.LiveStatus == null)
-            && _graph.GetChildren().OfType<SectionBox>().All(b => !b.Awaited && b.Rows(SpeakRow.Option).All(r => r.LiveStatus == null)));
+            _graph.Boxes().All(b => !b.IsCurrent && b.Modulate.A == 1f) && overlay.Wires.Count == 0);
     }
 
     // ---- sources -----------------------------------------------------------------------------
@@ -712,27 +496,24 @@ public partial class SpeakEditorSelfTest : Node {
 
     // ---- helpers -----------------------------------------------------------------------------
 
-    /// <summary>Full names of the types a picker lists, top to bottom.</summary>
-    static List<string> Offered(CreateNodeDialog picker) => [.. Items(picker.FindChildren("*", nameof(Tree), true, false).OfType<Tree>().First().GetRoot())
-        .Select(item => item.GetMetadata(0).AsString()).Where(name => !string.IsNullOrEmpty(name))];
-
-    static IEnumerable<TreeItem> Items(TreeItem parent) {
-        for (var item = parent?.GetFirstChild(); item != null; item = item.GetNext()) {
-            yield return item;
-            foreach (var nested in Items(item)) yield return nested;
-        }
+    /// <summary>Moves boxes as a drag would: selected, moved by <paramref name="by"/>, let go.</summary>
+    async System.Threading.Tasks.Task Drag(IEnumerable<GraphElement> boxes, Vector2 by) {
+        var list = boxes.ToList();
+        foreach (var element in _graph.GetChildren().OfType<GraphElement>()) element.Selected = list.Contains(element);
+        _graph.EmitSignal(GraphEdit.SignalName.BeginNodeMove);
+        foreach (var box in list) box.PositionOffset += by;
+        _graph.EmitSignal(GraphEdit.SignalName.EndNodeMove);
+        await Settle();
+        await Settle();
     }
 
-    string Text(DialogueSection section, string path) => _graph.BoxFor(section.Id)?.GetNodeOrNull<Label>(path)?.Text;
+    string Header(DialogueStep step) => _graph.BoxFor(step.Id)?.GetNodeOrNull<Label>("Header/Kind")?.Text;
 
-    List<GraphRow> Rows(DialogueSection section, string kind)
-        => [.. _graph.BoxFor(section.Id).Rows(kind).Where(r => !r.IsQueuedForDeletion())];
+    string Detail(DialogueStep step) => _graph.BoxFor(step.Id)?.GetNodeOrNull<Label>("Header/Detail")?.Text;
 
-    string RowText(DialogueSection section, string kind, int index) => Rows(section, kind)[index].Text;
+    GraphRow Row(DialogueStep step, string kind, string id = "") => _graph.BoxFor(step.Id)?.Row(kind, id);
 
-    List<string> Wires() => [.. _graph.GetConnectionList()
-        .Select(c => $"{c["from_node"].AsStringName()}:{c["from_port"].AsInt32()}>{c["to_node"].AsStringName()}")
-        .OrderBy(w => w.StartsWith($"{_ask.Id}:") ? 0 : 1).ThenBy(w => w)];
+    List<string> Wires() => [.. _graph.GetConnectionList().Select(c => $"{c["from_node"].AsStringName()}:{c["from_port"].AsInt32()}>{c["to_node"].AsStringName()}")];
 
     async System.Threading.Tasks.Task Settle() {
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

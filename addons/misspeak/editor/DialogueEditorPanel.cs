@@ -126,7 +126,7 @@ public partial class DialogueEditorPanel : VBoxContainer, IRunnerDebugView {
         _instances.Connect(OptionButton.SignalName.ItemSelected, new Callable(this, MethodName.OnInstanceSelected));
         bar.AddChild(_instances);
 
-        bar.AddChild(Tool("Add section", "Add a section to the dialogue", MethodName.AddSectionPressed));
+        bar.AddChild(Tool("Add…", "Add a step or a condition (Space on the graph)", MethodName.AddPressed));
 
         _saveButton = Tool("Save", "Save the dialogue resource (Ctrl+S)", MethodName.Save);
         bar.AddChild(_saveButton);
@@ -158,11 +158,9 @@ public partial class DialogueEditorPanel : VBoxContainer, IRunnerDebugView {
         return button;
     }
 
-    void AddSectionPressed() {
+    void AddPressed() {
         if (Dialogue == null) return;
-        // Beside the last section, so a new one never lands on top of another.
-        var count = Dialogue.Sections.Count;
-        Graph.AddSection((Graph.ScrollOffset + new Vector2(60 + 40 * (count % 6), 60 + 40 * (count % 6))) / Graph.Zoom);
+        Graph.OpenSearch((Graph.ScrollOffset + Graph.Size / 2) / Graph.Zoom, StepSearch.Offer.Everything);
     }
 
     void OnRejected(string message) => SetStatus(message, warning: true);
@@ -190,8 +188,8 @@ public partial class DialogueEditorPanel : VBoxContainer, IRunnerDebugView {
         // What was shown live belongs to the previous dialogue; the debugger resends for this one.
         ClearLive();
         _dialogue = dialogue;
-        // A dialogue from an older file names its speakers; it now points at them, and wants saving so.
-        var upgraded = dialogue.UpgradeSpeakers();
+        // A dialogue from an older file is brought up to date, and wants saving so.
+        var upgraded = dialogue.Upgrade();
         Graph.LoadDialogue(dialogue);
         Blackboard.ShowSource(dialogue);
 
@@ -211,13 +209,12 @@ public partial class DialogueEditorPanel : VBoxContainer, IRunnerDebugView {
     /// <summary>Path of the open dialogue, for the debugger: empty for one without a file, null for none.</summary>
     public string WatchedPath => Dialogue?.ResourcePath;
 
-    /// <summary>What the game reported: the section's id, the line's, what the dialogue waits for, the tick, the option that led there, the trail of options since the player last did something, and where leading back would go.</summary>
+    /// <summary>What the game reported: the step's id, the line's, what the dialogue waits for, the tick, and the wires taken since the player last did something.</summary>
     public void ShowLive(Godot.Collections.Array state) {
         if (state.Count < 2) return;
         Graph?.ShowLive(state[0].AsString(), state[1].AsString(),
-            enteredBy: state.Count > 4 ? state[4].AsString() : "",
-            trail: state.Count > 5 ? state[5].AsStringArray() : null,
-            backTo: state.Count > 6 ? state[6].AsString() : "");
+            waiting: state.Count > 2 ? state[2].AsInt32() : 0,
+            trail: state.Count > 4 ? state[4].AsStringArray() : null);
     }
 
     public void ClearLive() => Graph?.ClearLive();
@@ -346,10 +343,11 @@ public partial class DialogueEditorPanel : VBoxContainer, IRunnerDebugView {
         if (dialogue == null || edited == null) return false;
         return edited switch {
             Dialogue whole => ReferenceEquals(whole, dialogue),
-            DialogueSection section => dialogue.Sections.Contains(section),
+            DialogueStep step => dialogue.Steps.Contains(step),
+            DialogueCheck check => dialogue.Checks.Contains(check),
             DialogueSpeaker speaker => dialogue.SpeakersUsed().Contains(speaker),
-            DialogueLine line => dialogue.Sections.Any(s => s != null && s.Lines.Contains(line)),
-            DialogueOption option => dialogue.Sections.Any(s => s != null && s.Options.Contains(option)),
+            DialogueOption option => dialogue.Steps.OfType<DialogueChoice>().Any(c => c.Options.Contains(option)),
+            DialogueCase @case => dialogue.Steps.OfType<DialogueBranch>().Any(b => b.Cases.Contains(@case)),
             MissNode node => dialogue.AllNodes().Contains(node),
             _ => false,
         };
@@ -375,39 +373,41 @@ public partial class DialogueEditorPanel : VBoxContainer, IRunnerDebugView {
     /// </summary>
     public void Highlight(Resource resource) {
         if (Dialogue == null || _syncingSelection || ReferenceEquals(Graph.SelectedResource(), resource)) return;
-        if (!Locate(resource, out var section, out var kind, out var id) || Graph.BoxFor(section.Id) is not { } box) return;
+        if (!Locate(resource, out var box, out var kind, out var id)) return;
         RememberHistoryOf(resource);
 
-        if (box.Selected && box.PickedKind == kind && box.PickedId == id) return;
+        if (Graph.BoxFor(box) is { Selected: true } shown && shown.PickedKind == kind && shown.PickedId == id) return;
 
         _syncingSelection = true;
-        Graph.Pick(section.Id, kind, id);
+        Graph.Pick(box, kind, id);
         _syncingSelection = false;
     }
 
-    /// <summary>Where a part of the dialogue shows in the graph: its section, and the row within it.</summary>
-    bool Locate(Resource resource, out DialogueSection section, out string kind, out string id) {
-        (section, kind, id) = (null, "", "");
-        foreach (var candidate in Dialogue.Sections) {
-            if (candidate == null) continue;
-            section = candidate;
-            if (ReferenceEquals(candidate, resource)) return true;
-
-            foreach (var line in candidate.Lines) {
-                if (line == null) continue;
-                if (ReferenceEquals(line, resource)) (kind, id) = (SpeakRow.Line, line.Id);
-                else if (resource is MissNode action && line.Actions.Contains(action)) (kind, id) = (SpeakRow.Action, action.Id);
-                else if (resource is MissNode gate && line.Conditions.Contains(gate)) (kind, id) = (SpeakRow.LineCondition, gate.Id);
-                if (id != "") return true;
-            }
-            foreach (var option in candidate.Options) {
-                if (option == null) continue;
-                if (ReferenceEquals(option, resource)) (kind, id) = (SpeakRow.Option, option.Id);
-                else if (resource is MissNode condition && option.Conditions.Contains(condition)) (kind, id) = (SpeakRow.OptionCondition, condition.Id);
-                if (id != "") return true;
+    /// <summary>Where a part of the dialogue shows in the graph: the box, and the part within it.</summary>
+    bool Locate(Resource resource, out string box, out string kind, out string id) {
+        (box, kind, id) = ("", "", "");
+        foreach (var step in Dialogue.Steps) {
+            switch (step) {
+                case null:
+                    continue;
+                case var _ when ReferenceEquals(step, resource):
+                case DialogueAction action when ReferenceEquals(action.Action, resource):
+                    box = step.Id;
+                    return true;
+                case DialogueChoice choice when resource is DialogueOption option && choice.Options.Contains(option):
+                    (box, kind, id) = (step.Id, StepBox.PartOption, option.Id);
+                    return true;
+                case DialogueBranch branch when resource is DialogueCase @case && branch.Cases.Contains(@case):
+                    (box, kind, id) = (step.Id, StepBox.PartCase, @case.Id);
+                    return true;
             }
         }
-        section = null;
+        foreach (var check in Dialogue.Checks) {
+            if (check != null && (ReferenceEquals(check, resource) || check is DialogueCondition condition && ReferenceEquals(condition.Condition, resource))) {
+                box = check.Id;
+                return true;
+            }
+        }
         return false;
     }
 
@@ -504,10 +504,11 @@ public partial class DialogueEditorPanel : VBoxContainer, IRunnerDebugView {
             return;
         }
 
-        saved.UpgradeSpeakers();
-        dialogue.Sections = saved.Sections;
+        saved.Upgrade();
+        dialogue.Steps = saved.Steps;
+        dialogue.Checks = saved.Checks;
         dialogue.Reroutes = saved.Reroutes;
-        dialogue.StartSectionId = saved.StartSectionId;
+        dialogue.StartId = saved.StartId;
         dialogue.SpeakerAsTranslationContext = saved.SpeakerAsTranslationContext;
         dialogue.Description = saved.Description;
         dialogue.Blackboard = saved.Blackboard;
@@ -539,8 +540,7 @@ public partial class DialogueEditorPanel : VBoxContainer, IRunnerDebugView {
 
     string Describe() {
         if (Dialogue == null) return "No dialogue open.";
-        var sections = Dialogue.Sections.Where(s => s != null).ToList();
-        return $"{sections.Count} section(s), {sections.Sum(s => s.Lines.Count(l => l != null))} line(s)";
+        return $"{Dialogue.Steps.Count(s => s != null)} step(s), {Dialogue.Lines.Count()} line(s), {Dialogue.Checks.Count(c => c != null)} condition(s)";
     }
 
     void SetStatus(string message, bool warning = false) {

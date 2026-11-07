@@ -9,7 +9,7 @@ Missfits ist eine Sammlung eigenständiger Godot-Addons (C#). Jedes Addon funkti
 | Core | `addons/misscore` | geteilte Basis, reine Bibliothek | – |
 | Behavior Tree | `addons/missbehave` | existiert | misbehave |
 | Statemachine | `addons/misstate` | Runtime, Graph-Editor und Live-Ansicht existieren | misstate / State |
-| Dialog | `addons/misspeak` | Runtime, i18n und Beispiel-UI existieren, Graph-Editor fehlt | misspeak |
+| Dialog | `addons/misspeak` | Runtime aus Schritten und Stapeln, Graph-Editor mit Live-Ansicht, i18n und Beispiel-UI existieren; Praxistest des neuen Graphen fehlt | misspeak |
 | Quests | `addons/mission` | geplant | miss-ion |
 | Übersetzungen | `addons/misspell` | PO-Editor als Tabelle mit Plural-Zeilen existiert | misspell |
 | Verdrahtung | `addons/misswire` | Runtime, Abgleich im Editor und Graph existieren, Praxistest fehlt | miswire |
@@ -94,8 +94,7 @@ Entscheidungen aus dem ersten Ausprobieren im Editor:
 
 ## Was misspeak zeigt
 
-- Ein Dialog besteht aus Abschnitten (`DialogueSection`), im Graph je eine Box: mehrere Zeilen, die nacheinander gesprochen werden, und am Ende die Optionen als Wege weiter. Drähte braucht es nur, wo verzweigt oder gesprungen wird. Das ist die Idee der Listen aus dem BT, auf einen Graphen angewandt, der wie eine FSM an einer Stelle steht und wartet.
-- Eine Zeile hat Sprecher, Text, Actions (laufen vor dem Text) und Conditions (sonst wird sie übersprungen). Eine Option mit Text ist eine Auswahl für den Spieler, eine ohne ist der Weg, den der Dialog von selbst nimmt. Ein Abschnitt, in dem nichts gesagt wird, ist eine Verzweigung. Eigene Knotentypen gibt es nicht.
+- Ein Dialog besteht aus Schritten in Stapeln, Drähten als Abstechern und Bedingungs-Boxen; siehe „misspeak neu“. Die frühere Form aus Abschnitten (`legacy/`) wird beim Laden umgewandelt.
 - Der Runner zeichnet nichts. Er meldet per Signal, was zu zeigen ist, und wird über `Advance()` und `Choose()` weitergeschaltet. Eine Beispiel-Dialogbox liegt als eine Szene mit einem Skript bei (`ui/dialogue_box.tscn`).
 - i18n über Godots eigenes System: Texte sind die Übersetzungsschlüssel, ein Parser-Plugin liefert sie an die POT-Erzeugung, und bei einem Sprachwechsel meldet der Runner die aktuelle Zeile neu. Der Sprecher als Übersetzungskontext ist abschaltbar und standardmäßig aus, weil CSV-Übersetzungen keinen Kontext kennen.
 - `StartDialogueAction` und `DialogueActiveCondition` sind die Brücke zu BT und FSM. Sie finden den `DialogueRunner` beim Actor oder über eine Node-Gruppe in der Szene; der Core musste dafür nicht wachsen.
@@ -103,8 +102,8 @@ Entscheidungen aus dem ersten Ausprobieren im Editor:
 Offen:
 
 - **Panel doppelt:** `DialogueEditorPanel` ist bis auf die Typen `FsmEditorPanel` (Toolbar, Speichern, Zurücksetzen, ungespeicherte Änderungen, Abgleich mit dem Inspector, Instanz-Auswahl). Graph und Debug-Kanal sind geteilt, das Panel noch nicht.
-- **Entwirren:** Umgesetzt sind Ports (Reroute ohne ausgehenden Draht, im Core, also auch in `misstate`) und Optionen, die ausdrücklich zurückführen (`DialogueOption.Back`). Weitere Ideen, noch nicht gebaut: nur die Drähte der ausgewählten Box hervorheben; automatisch anordnen. Verworfen: ein zweites "sonst"-Ziel an der Option.
-- **Text nur im Inspector:** Sprecher und Text einer Zeile lassen sich im Graph nicht direkt tippen.
+- **Gruppen** (Rahmen für Szenen oder Kapitel, wie in misswire) fehlen noch, ebenso automatisches Anordnen und „nur die Drähte der ausgewählten Box hervorheben“.
+- **Live-Ansicht der Bedingungen:** Die Boxen könnten zeigen, ob eine Bedingung gerade hält; dafür müsste der Runner die Werte mitsenden. Die Anzeige („yes/no“) ist in `CheckNodeBox` vorbereitet.
 
 ## misspeak neu: kleine Boxen statt Abschnitte
 
@@ -119,7 +118,7 @@ Der Graph von misspeak ist unintuitiv: Eine Box ist ein ganzer Abschnitt mit fü
 - **Der Dialog endet** an einer Ende-Box oder wenn nichts mehr übrig ist, wohin zurückgegangen werden kann.
 - **Geschrieben wird im Graph.** Text und Sprecher werden in der Box getippt; der Inspector bleibt für Parameter von Actions und Conditions.
 
-Ausprobiert als Klickdummy im Chat (Stand 2026-11-07); was dort gilt, steht hier.
+Ausprobiert als Klickdummy im Chat und umgesetzt (Stand 2026-11-07); Selbsttests: Laufzeit 166, Editor 84 Checks.
 
 ### Boxen
 
@@ -183,25 +182,23 @@ Mehrere Bedingungen an einem Eingang müssen alle halten. Kombiniert wird mit de
 
 ### Umwandlung alter Dialoge
 
-Beim Laden einmal, wie `UpgradeSpeakers`; danach will der Dialog gespeichert werden. Pro Abschnitt ein Stapel:
+Beim Laden einmal (`Dialogue.Upgrade`, `legacy/LegacyUpgrade`); danach will der Dialog gespeichert werden. Pro Abschnitt ein Stapel, die Positionen auseinandergezogen (Abschnitte waren kleine Boxen):
 
 - Jede Zeile: ihre Actions als Action-Boxen davor, ihre Bedingungen an der Zeile (Liste auf `Selector`: eine Kombination *eine* dazwischen). Hat die Zeile Bedingungen und Actions, kommt beides in eine Verzweigung, deren einziger Fall auf einen eigenen Stapel aus Actions und Zeile führt.
 - Optionen mit Text werden eine Auswahl *einmal* unter der letzten Zeile, ihr Ziel der Abstecher der Option.
 - Optionen ohne Text werden eine Verzweigung (mit Bedingung ein Fall, die erste ohne Bedingung „sonst“).
 - Beides zusammen: Sobald eine Option mit Text keine Bedingung hat, sind die ohne Text unerreichbar und entfallen. Sonst eine Verzweigung davor: Fall „eine der Optionsbedingungen hält“ führt zur Auswahl, „sonst“ zur Verzweigung der Optionen ohne Text.
-- Eine Option mit `Back`: Die Auswahl, zu der sie zurückführt, wird *wiederholen*, die Option selbst bekommt keinen Abstecher. Unterschied zu früher: Es wiederholt sich nur die Auswahl, nicht die Zeilen davor.
-- Der Startabschnitt und jeder benannte Abschnitt bekommen einen Einstieg mit seinem Namen, damit `StartDialogueAction` weiter findet, was es nennt.
-- Zu wandeln sind heute: `gladiator/resources/dialogues/enter_arena_dialog.tres`, `healer_dialogue.tres` und `misspeak demo/demo_dialogue.tres`.
+- Eine Option mit `Back` bekommt einen Draht zu dem Abschnitt, in dem die Auswahl getroffen wurde, die zu ihr führte (rückwärts durch Abschnitte ohne Auswahl); ist das nicht eindeutig, zum Start. Der Abschnitt beginnt dann von vorn, wie früher.
+- Weil umgewandelte Auswahlen und Verzweigungen immer unten im Stapel stehen und Zeilen keine Drähte bekommen, kommt kein Abstecher je zurück: Auslaufen ist wie früher das Ende.
+- Nur der Startabschnitt bekommt einen Einstieg (kein Spiel nutzte `StartDialogueAction.Section`).
+- Gewandelt und gespeichert: `misspeak demo/demo_dialogue.tres`. Die beiden Dialoge in Gladiator werden beim Laden umgewandelt und erst beim nächsten Speichern im Editor neu geschrieben. Die Klassen in `legacy/` bleiben dafür.
 
-### Phasen
+### Stand
 
-0. **Spike** im echten Editor: Einrasten von Boxen in `GraphEdit` (Position, Ziehen mit allem darunter) und ein Textfeld in einer Box bei Zoom, inklusive Fokus und Tastenkürzel, die nicht beim Graph landen dürfen.
-1. **Modell, Laufzeit, Umwandlung** mit Selbsttest; die Fälle des alten `SpeakSelfTest` laufen umgewandelt weiter.
-2. **Graph:** Boxen, Abstecher- und Bedingungsdrähte, Tippen in der Box, Suche.
-3. **Stapel, Gruppen, Reroutes, Ports, Live-Ansicht, Debugger.**
-4. **Wandeln** der drei Dialoge, alte Klassen entfernen, README.
-
-Entschieden: Eine Action-Box hält eine Action; mehrere sind ein Stapel.
+- Umgesetzt: Modell, Laufzeit mit Rücksprung-Stapel, Umwandlung, Graph mit Stapeln, Abstecher- und Bedingungsdrähten, Tippen in der Box, Suche, Reroutes, Ports, Undo, Live-Ansicht, Debugger, README.
+- Der Spike im echten Editor entfiel; Einrasten und Tippen sind im Editor-Selbsttest geprüft, das Gefühl beim Ziehen und Tippen muss der Praxistest zeigen.
+- `GraphRow` (Core) bekam additiv das Signal `Activated` für Doppelklicks, `DashedWireOverlay` liegt neu im Core.
+- Entschieden: Eine Action-Box hält eine Action; mehrere sind ein Stapel. Die Editor-Oberfläche ist englisch wie die übrigen Addons.
 
 
 
