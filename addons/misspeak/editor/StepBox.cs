@@ -157,6 +157,16 @@ public partial class StepBox : MissGraphBox {
 
     public GraphRow Row(string kind, string id = "") => GetChildren().OfType<GraphRow>().FirstOrDefault(r => r.Kind == kind && r.Id == (id ?? ""));
 
+    bool _joinedAbove;
+    bool _joinedBelow;
+
+    /// <summary>Says whether a box hangs right above or below this one in its stack.</summary>
+    public void JoinStack(bool above, bool below) {
+        if (_joinedAbove == above && _joinedBelow == below) return;
+        (_joinedAbove, _joinedBelow) = (above, below);
+        Restyle();
+    }
+
     void Restyle() {
         AddThemeStyleboxOverride("panel", Outline(selected: false));
         AddThemeStyleboxOverride("panel_selected", Outline(selected: true));
@@ -175,6 +185,9 @@ public partial class StepBox : MissGraphBox {
         // The kind shows as a stripe down the left.
         style.BorderWidthLeft = 5;
         style.SetCornerRadiusAll(4);
+        // Where boxes of a stack meet, they meet square, so the stack reads as one.
+        if (_joinedAbove) style.CornerRadiusTopLeft = style.CornerRadiusTopRight = 0;
+        if (_joinedBelow) style.CornerRadiusBottomLeft = style.CornerRadiusBottomRight = 0;
         return style;
     }
 

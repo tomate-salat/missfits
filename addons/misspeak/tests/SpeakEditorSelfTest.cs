@@ -154,6 +154,7 @@ public partial class SpeakEditorSelfTest : Node {
         box.EndTyping(keep: true);
         await Settle();
         Check("what was typed is the line's text", _welcome.Text == "Welcome, stranger." && Row(_welcome, StepBox.PartText).Text == "Welcome, stranger.");
+        Check("and the box is as high as its text again", Mathf.Abs(_graph.BoxFor(_welcome.Id).Size.Y - _graph.BoxFor(_welcome.Id).GetCombinedMinimumSize().Y) < 1);
 
         box = _graph.BoxFor(_welcome.Id);
         _graph.BeginTyping(box, StepBox.PartText, "");
@@ -353,6 +354,10 @@ public partial class SpeakEditorSelfTest : Node {
         _graph.Pick(_choice.Id, StepBox.PartOption, _buy.Id);
         await Settle();
         Check("picking an option shows the option", _lastEdited == _buy);
+        await Settle();
+        Check("picking does not make a box any higher than what it shows needs",
+            _graph.Boxes().All(b => Mathf.Abs(b.Size.Y - b.GetCombinedMinimumSize().Y) < 1));
+        Check("a stack is as wide as its widest box", _graph.BoxFor(_welcome.Id).Size.X == _graph.BoxFor(_choice.Id).Size.X);
         _graph.Pick(_gold.Id);
         await Settle();
         Check("picking a condition shows its node", _lastEdited == _gold.Condition);

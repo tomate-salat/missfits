@@ -217,6 +217,7 @@ public partial class DialogueGraphEdit : MissGraphEdit {
                 box.Connect(StepBox.SignalName.PartTyped, new Callable(this, MethodName.OnPartTyped));
                 box.Connect(StepBox.SignalName.ModeCycled, new Callable(this, MethodName.OnModeCycled));
                 box.Connect(Control.SignalName.Resized, new Callable(this, MethodName.QueueLayout));
+                box.Connect(Control.SignalName.MinimumSizeChanged, new Callable(this, MethodName.QueueLayout));
                 TrackMoves(box);
                 TrackStack(box);
 
@@ -369,15 +370,22 @@ public partial class DialogueGraphEdit : MissGraphEdit {
         _laying = false;
     }
 
+    /// <summary>
+    /// Lays a stack out from its top: every box as high as what it shows needs — no more, so a box
+    /// shrinks again after typing — all as wide as the widest of them, each right under the one above.
+    /// </summary>
     void LayoutBelow(StepBox top) {
-        var chain = ChainOf(top);
-        var y = top.PositionOffset.Y + top.Size.Y - 2;
-        foreach (var box in chain.Skip(1)) {
-            // One being dragged away from the stack goes where the mouse takes it, and lays out its own.
-            if (IsDraggedOut(box)) break;
+        // One being dragged away from the stack goes where the mouse takes it, and lays out its own.
+        var chain = ChainOf(top).TakeWhile((box, i) => i == 0 || !IsDraggedOut(box)).ToList();
+        var width = chain.Max(box => box.GetCombinedMinimumSize().X);
+        var y = top.PositionOffset.Y;
+        for (var i = 0; i < chain.Count; i++) chain[i].JoinStack(above: i > 0, below: i < chain.Count - 1);
+        foreach (var box in chain) {
+            var size = new Vector2(width, box.GetCombinedMinimumSize().Y);
+            if (!box.Size.IsEqualApprox(size)) box.Size = size;
             var at = new Vector2(top.PositionOffset.X, y);
-            if (!box.PositionOffset.IsEqualApprox(at)) box.PositionOffset = at;
-            y += box.Size.Y - 2;
+            if (box != top && !box.PositionOffset.IsEqualApprox(at)) box.PositionOffset = at;
+            y += size.Y - 2;
         }
     }
 
