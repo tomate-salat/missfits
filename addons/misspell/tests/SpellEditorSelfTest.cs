@@ -963,12 +963,16 @@ public partial class SpellEditorSelfTest : Node {
         WriteAt($"{UsageFolder}/Shield.cs", "class Shield {\n    string Name => Tr(\"shop/shield\");\n    string Other => Tr(\"shop/sword\");\n}");
 
         // Probably unused: not even a part of the key found.
-        WriteAt($"{UsageFolder}/Sections.cs", "class Sections {\n    const string Section = \"quests/main\";\n    string Deep(string x) => Tr($\"deep/a/{x}/end\");\n}");
+        WriteAt($"{UsageFolder}/Sections.cs", "class Sections {\n    const string Section = \"quests/main\";\n    string Deep(string x) => Tr($\"deep/a/{x}/end\");\n"
+                                              + "    const string Prefix = \"sib/b/\";\n    string Any(string kind) => Tr($\"top/{kind}/x\");\n}");
         usages.Refresh();
         Check("a used text is not unused", !usages.ProbablyUnused("shop/sword", null));
         Check("nor one a string with holes may make", !usages.ProbablyUnused("shop/axe", null) && !usages.ProbablyUnused("menu/sub/x", null));
         Check("nor one whose folder is named as a string", !usages.ProbablyUnused("quests/main/intro", null));
-        Check("nor one whose folder a string with holes starts in", !usages.ProbablyUnused("deep/a/b/other", null) && !usages.ProbablyUnused("deep/elsewhere", null));
+        Check("nor one whose folder a string with holes starts in", !usages.ProbablyUnused("deep/a/b/other", null));
+        Check("a folder named before a hole keeps only itself used, not its siblings", usages.ProbablyUnused("deep/elsewhere", null)
+                                                                                      && !usages.ProbablyUnused("sib/b/x", null) && usages.ProbablyUnused("sib/c/y", null));
+        Check("a hole right after a folder may be any folder in it", !usages.ProbablyUnused("top/any/z", null));
         Check("one with nothing of its key found is", usages.ProbablyUnused("gone/old", null) && usages.ProbablyUnused("lonely", null) && usages.ProbablyUnused("questsx/main/intro", null));
         WriteFiles();
         var panel = new MisspellPanel();

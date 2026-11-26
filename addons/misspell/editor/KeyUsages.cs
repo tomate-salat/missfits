@@ -194,8 +194,9 @@ public sealed class KeyUsages {
     int _unusedVersion = -1;
 
     /// <summary>
-    /// The folders a string with holes starts inside: <c>"a/b/{…}"</c> names <c>a</c> and <c>a/b</c>,
-    /// and so does a plain <c>"a/b/"</c>.
+    /// The folder a string with holes starts inside: <c>"a/b/{…}"</c> names <c>a/b</c>, and so does a
+    /// plain <c>"a/b/"</c>. Not <c>a</c> as well: that would keep every sibling of <c>a/b</c> used.
+    /// <c>"a/{…}/c"</c> does name <c>a</c>, as the hole may be any folder in it.
     /// </summary>
     HashSet<string> _namedFolders = [];
 
@@ -236,7 +237,8 @@ public sealed class KeyUsages {
             }
             _namedFolders = [];
             foreach (var start in _patterns.Select(u => u.Literal.Parts[0])) {
-                for (var at = start.IndexOf(Separator); at > 0; at = start.IndexOf(Separator, at + 1)) _namedFolders.Add(start[..at]);
+                var at = start.LastIndexOf(Separator);
+                if (at > 0) _namedFolders.Add(start[..at]);
             }
             Version++;
         }
